@@ -1,0 +1,6 @@
+{
+  "name": "闪选",
+  "description": "选择困难症视觉决策辅助工具，拍照或上传图片即可由 AI 自动识别候选项，通过霓虹选框跳动减速锁定最终选择。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
