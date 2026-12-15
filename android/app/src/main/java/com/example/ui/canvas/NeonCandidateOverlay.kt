@@ -70,6 +70,7 @@ import com.example.model.DecisionPhase
 import com.example.model.NormalizedBox
 import com.example.model.ResizeHandle
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -233,6 +234,7 @@ fun InteractiveDecisionCanvas(
     val tertiaryMagenta = MaterialTheme.colorScheme.tertiary
 
     val tagWidths = remember { mutableStateMapOf<String, Int>() }
+    val compactTagWidths = remember { mutableStateMapOf<String, Int>() }
 
     val infiniteTransition = rememberInfiniteTransition(label = "canvasEffects")
     val scanProgress by infiniteTransition.animateFloat(
@@ -565,22 +567,27 @@ fun InteractiveDecisionCanvas(
             if (imageRect.width > 0f && imageRect.height > 0f) {
                 when (phase) {
                     is DecisionPhase.ReadyToDraw -> {
-                        val defaultTagWidthPx = with(density) { 128.dp.toPx() }.roundToInt()
-                        val tagHeightPx = with(density) { 30.dp.toPx() }
-                        val marginPx = with(density) { 6.dp.toPx() }.roundToInt()
+                        val placements = layoutCandidateTags(
+                            candidates = candidates,
+                            focusedCandidateId = focusedCandidateId,
+                            imageRect = imageRect,
+                            containerWidthPx = containerWidthPx,
+                            containerHeightPx = containerHeightPx,
+                            fullWidths = tagWidths,
+                            compactWidths = compactTagWidths,
+                            defaultFullWidthPx = with(density) { 128.dp.toPx() },
+                            defaultCompactWidthPx = with(density) { 34.dp.toPx() },
+                            tagHeightPx = with(density) { 30.dp.toPx() },
+                            marginPx = with(density) { 6.dp.toPx() },
+                            gapPx = with(density) { 6.dp.toPx() },
+                            insetPx = with(density) { 3.dp.toPx() }
+                        )
 
                         orderedCandidates.forEach { option ->
-                            val rect = mapBoxToScreen(option.box, imageRect)
                             val isFocused = option.id == focusedCandidateId
-                            val measuredW = tagWidths[option.id] ?: defaultTagWidthPx
-                            val maxTagX = (containerWidthPx.roundToInt() - measuredW - marginPx)
-                                .coerceAtLeast(marginPx)
-                            val tagX = rect.left.roundToInt().coerceIn(marginPx, maxTagX)
-
-                            val aboveY = (rect.top - tagHeightPx - with(density) { 6.dp.toPx() }).roundToInt()
-                            val belowY = (rect.bottom + with(density) { 6.dp.toPx() }).roundToInt()
-                                .coerceAtMost((containerHeightPx - tagHeightPx - marginPx).roundToInt().coerceAtLeast(marginPx))
-                            val tagY = if (aboveY >= marginPx) aboveY else belowY
+                            val placement = placements[option.id] ?: return@forEach
+                            val tagX = placement.x
+                            val tagY = placement.y
 
                             val accent = if (isFocused) primaryNeon else secondaryCyan
                             val bgColor = if (isFocused) Color(0xF5111827) else Color(0xE00B101B)
@@ -595,8 +602,29 @@ fun InteractiveDecisionCanvas(
                                 ),
                                 modifier = Modifier
                                     .offset { IntOffset(tagX, tagY) }
-                                    .onSizeChanged { tagWidths[option.id] = it.width }
+                                    .onSizeChanged {
+                                        if (placement.compact) {
+                                            compactTagWidths[option.id] = it.width
+                                        } else {
+                                            tagWidths[option.id] = it.width
+                                        }
+                                    }
                             ) {
+                                if (placement.compact) {
+                                    // Collides with a neighbour: show only the number. Tapping it
+                                    // focuses the item, which brings back the full tag.
+                                    Text(
+                                        text = "#${option.indexNumber}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onFocusCandidate(option.id) }
+                                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                                            .testTag("candidate_tag_compact_${option.indexNumber}")
+                                    )
+                                    return@Surface
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(start = 7.dp, end = 3.dp, top = 2.dp, bottom = 2.dp)
@@ -913,4 +941,116 @@ private fun DrawScope.drawResizeHandles(
             )
         }
     }
+}
+
+private data class TagPlacement(val x: Int, val y: Int, val compact: Boolean)
+
+/**
+ * Places one tag per candidate without overlap where possible. The focused candidate goes
+ * first, then the rest in number order. Each tag tries a full chip above, then below its box;
+ * if both collide with tags already placed it falls back to a small "#n" badge (above, below,
+ * then inside the box's top-left corner). Only the inside-corner badge may still overlap.
+ */
+private fun layoutCandidateTags(
+    candidates: List<CandidateOption>,
+    focusedCandidateId: String?,
+    imageRect: Rect,
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+    fullWidths: Map<String, Int>,
+    compactWidths: Map<String, Int>,
+    defaultFullWidthPx: Float,
+    defaultCompactWidthPx: Float,
+    tagHeightPx: Float,
+    marginPx: Float,
+    gapPx: Float,
+    insetPx: Float
+): Map<String, TagPlacement> {
+    val placed = mutableListOf<Rect>()
+    val result = HashMap<String, TagPlacement>(candidates.size)
+    val priority = candidates.sortedBy { if (it.id == focusedCandidateId) 0 else 1 }
+
+    fun clampX(x: Float, width: Float): Float {
+        val maxX = (containerWidthPx - width - marginPx).coerceAtLeast(marginPx)
+        return x.coerceIn(marginPx, maxX)
+    }
+
+    fun clampY(y: Float): Float {
+        val maxY = (containerHeightPx - tagHeightPx - marginPx).coerceAtLeast(marginPx)
+        return y.coerceIn(marginPx, maxY)
+    }
+
+    fun candidatesFor(box: Rect, width: Float): List<Rect> {
+        val x = clampX(box.left, width)
+        val above = box.top - tagHeightPx - gapPx
+        val below = box.bottom + gapPx
+        return buildList {
+            if (above >= marginPx) add(Rect(x, above, x + width, above + tagHeightPx))
+            if (below + tagHeightPx <= containerHeightPx - marginPx) {
+                add(Rect(x, below, x + width, below + tagHeightPx))
+            }
+        }
+    }
+
+    fun Rect.hitsAny(): Boolean = placed.any { it.overlaps(this) }
+
+    // Corners and centre of the box, for the small badge.
+    fun badgeSpotsInside(box: Rect, width: Float): List<Rect> {
+        val left = box.left + insetPx
+        val right = box.right - width - insetPx
+        val top = box.top + insetPx
+        val bottom = box.bottom - tagHeightPx - insetPx
+        val centreX = box.center.x - width / 2f
+        val centreY = box.center.y - tagHeightPx / 2f
+        return listOf(
+            left to top, right to top, left to bottom, right to bottom, centreX to centreY
+        ).map { (x, y) ->
+            val cx = clampX(x, width)
+            val cy = clampY(y)
+            Rect(cx, cy, cx + width, cy + tagHeightPx)
+        }
+    }
+
+    priority.forEach { option ->
+        val box = mapBoxToScreen(option.box, imageRect)
+        val isFocused = option.id == focusedCandidateId
+        val fullW = fullWidths[option.id]?.toFloat() ?: defaultFullWidthPx
+        val compactW = compactWidths[option.id]?.toFloat() ?: defaultCompactWidthPx
+
+        fun insideSpot(width: Float): Rect {
+            val x = clampX(box.left + insetPx, width)
+            val y = clampY(box.top + insetPx)
+            return Rect(x, y, x + width, y + tagHeightPx)
+        }
+
+        // Inside the box is the last full-size spot, used when the box leaves no room
+        // above or below it (for example a box that fills the photo).
+        val fullSpots = candidatesFor(box, fullW) + insideSpot(fullW)
+        var chosen: Rect? = fullSpots.firstOrNull { !it.hitsAny() }
+        var compact = false
+        if (chosen == null && isFocused) {
+            // The focused tag is placed first, so this only guards odd sizes.
+            chosen = fullSpots.first()
+        }
+        if (chosen == null) {
+            compact = true
+            val spots = candidatesFor(box, compactW) + badgeSpotsInside(box, compactW)
+            // Prefer a free spot; when every spot is taken, the one that covers the least.
+            chosen = spots.firstOrNull { !it.hitsAny() }
+                ?: spots.minBy { spot -> placed.sumOf { it.overlapArea(spot).toDouble() } }
+        }
+        placed += chosen
+        result[option.id] = TagPlacement(
+            x = chosen.left.roundToInt(),
+            y = clampY(chosen.top).roundToInt(),
+            compact = compact
+        )
+    }
+    return result
+}
+
+private fun Rect.overlapArea(other: Rect): Float {
+    val w = min(right, other.right) - max(left, other.left)
+    val h = min(bottom, other.bottom) - max(top, other.top)
+    return if (w > 0f && h > 0f) w * h else 0f
 }

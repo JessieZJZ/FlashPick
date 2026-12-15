@@ -18,7 +18,6 @@ final class DecisionViewModel {
     private let detectionService = VisionDetectionService()
     private var detectionTask: Task<Void, Never>? = nil
     private var drawTask: Task<Void, Never>? = nil
-    private var manualCounter = 1
     private let minBoxSpan: CGFloat = 0.035
 
     var winnerCandidate: CandidateOption? {
@@ -81,7 +80,6 @@ final class DecisionViewModel {
     }
 
     private func onPhotoReady(_ image: UIImage) {
-        manualCounter = 1
         capturedImage = image
         candidates = []
         focusedCandidateId = nil
@@ -127,6 +125,8 @@ final class DecisionViewModel {
                 phase = .readyToDraw
                 if let detectionError = error as? DetectionError {
                     aiErrorMessage = detectionError.errorDescription
+                } else if let message = Self.networkErrorMessage(for: error) {
+                    aiErrorMessage = message
                 } else {
                     // Raw Firebase/NSError descriptions are English and technical on iOS,
                     // so show the same friendly fallback copy Android uses.
@@ -160,7 +160,7 @@ final class DecisionViewModel {
         let option = CandidateOption(
             id: newId,
             indexNumber: candidates.count + 1,
-            label: "手动点位 #\(manualCounter)",
+            label: Self.manualLabel(candidates.count + 1),
             box: NormalizedBox(
                 left: left,
                 top: top,
@@ -169,7 +169,6 @@ final class DecisionViewModel {
             ),
             isManual: true
         )
-        manualCounter += 1
         candidates.append(option)
         focusedCandidateId = newId
         aiErrorMessage = nil
@@ -236,6 +235,11 @@ final class DecisionViewModel {
         candidates.removeAll { $0.id == id }
         for i in candidates.indices {
             candidates[i].indexNumber = i + 1
+            // Default manual labels carry their number; keep it in step with the badge
+            // after a delete. Renamed labels are left alone (Android parity).
+            if candidates[i].isManual, Self.isDefaultManualLabel(candidates[i].label) {
+                candidates[i].label = Self.manualLabel(i + 1)
+            }
         }
         if focusedCandidateId == id {
             focusedCandidateId = nil
@@ -244,7 +248,6 @@ final class DecisionViewModel {
 
     func clearCandidates() {
         guard phase == .readyToDraw || isLockedResult else { return }
-        manualCounter = 1
         candidates = []
         focusedCandidateId = nil
         phase = .readyToDraw
@@ -313,5 +316,32 @@ final class DecisionViewModel {
         aiErrorMessage = nil
         isCapturingPhoto = false
         phase = .viewfinder
+    }
+
+    // MARK: - Copy helpers
+
+    private static func manualLabel(_ index: Int) -> String {
+        "手动点位 #\(index)"
+    }
+
+    private static func isDefaultManualLabel(_ label: String) -> Bool {
+        label.range(of: "^手动点位 #\\d+$", options: .regularExpression) != nil
+    }
+
+    /// Short Chinese copy for connection failures (Android parity); nil for anything else.
+    private static func networkErrorMessage(for error: Error) -> String? {
+        var current: Error? = error
+        while let err = current {
+            if let urlError = err as? URLError {
+                switch urlError.code {
+                case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                    return "网络连接不可用，AI 识别失败。请检查网络后重试，或直接点击图片手动标点。"
+                default:
+                    return "网络不稳定，AI 识别失败。可点击重试，或直接点击图片手动标点。"
+                }
+            }
+            current = (err as NSError).userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        return nil
     }
 }

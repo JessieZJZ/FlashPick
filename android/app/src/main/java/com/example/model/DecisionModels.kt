@@ -117,7 +117,9 @@ data class DecisionUiState(
     val aiErrorMessage: String? = null,
     val isFlashEnabled: Boolean = false,
     val isFrontCamera: Boolean = false,
-    val isCapturingPhoto: Boolean = false
+    val isCapturingPhoto: Boolean = false,
+    /** Camera permission was auto-requested once this app session (not re-asked on return). */
+    val hasAutoRequestedCameraPermission: Boolean = false
 ) {
     val winnerCandidate: CandidateOption?
         get() = (phase as? DecisionPhase.LockedResult)?.let { locked ->

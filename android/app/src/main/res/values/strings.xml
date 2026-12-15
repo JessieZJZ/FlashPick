@@ -23,6 +23,7 @@
     <string name="permission_inline_title">需要相机权限以开启取景器</string>
     <string name="permission_inline_body">授权后即可直接拍照识别，也可以直接从相册选图。</string>
     <string name="action_grant_camera">授权开启相机</string>
+    <string name="action_open_camera_settings">前往设置开启相机</string>
     <string name="action_pick_from_album">从相册上传图片</string>
     <string name="camera_unavailable_hint">当前设备暂未检测到可用摄像头，可直接从相册选图开始抽选。</string>
 

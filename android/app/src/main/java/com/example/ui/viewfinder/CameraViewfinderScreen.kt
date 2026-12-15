@@ -1,6 +1,12 @@
 package com.example.ui.viewfinder
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -80,6 +86,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.model.DecisionUiState
@@ -99,7 +108,9 @@ fun CameraViewfinderScreen(
     onPhotoCaptured: (android.graphics.Bitmap) -> Unit,
     onCapturingChange: (Boolean) -> Unit,
     onGalleryImagePicked: (android.net.Uri) -> Unit,
-    onDismissError: () -> Unit
+    onDismissError: () -> Unit,
+    hasAutoRequestedPermission: Boolean = false,
+    onAutoRequestedPermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -110,20 +121,47 @@ fun CameraViewfinderScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var hasAutoRequestedPermission by remember { mutableStateOf(false) }
     var cameraBindFailed by remember { mutableStateOf(false) }
+    // After a denial with no rationale the system dialog will not show again,
+    // so the grant button has to send the user to the app's settings page.
+    var permissionBlocked by remember { mutableStateOf(false) }
+    // The lens CameraX actually bound. It can differ from uiState.isFrontCamera on
+    // devices with a single camera, and mirroring/flash must follow the real lens.
+    var boundIsFront by remember { mutableStateOf(false) }
+    var canSwitchLens by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
-        if (granted) cameraBindFailed = false
+        if (granted) {
+            cameraBindFailed = false
+            permissionBlocked = false
+        } else {
+            val activity = context.findActivity()
+            permissionBlocked = activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+        }
     }
 
-    // Launch directly into the camera shooting page by requesting camera permission immediately
+    val requestOrOpenSettings: () -> Unit = {
+        if (permissionBlocked) {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    // Ask once per app session on first entry. The flag lives in the ViewModel so that
+    // coming back from the canvas does not pop the system dialog again.
     LaunchedEffect(Unit) {
         if (!hasCameraPermission && !hasAutoRequestedPermission) {
-            hasAutoRequestedPermission = true
+            onAutoRequestedPermission()
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
@@ -143,6 +181,24 @@ fun CameraViewfinderScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Pick up a permission granted in system settings when the user comes back.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (granted && !hasCameraPermission) {
+                    hasCameraPermission = true
+                    cameraBindFailed = false
+                    permissionBlocked = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val captureExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
@@ -166,11 +222,6 @@ fun CameraViewfinderScreen(
 
     LaunchedEffect(cameraReady, uiState.isFrontCamera, uiState.isFlashEnabled) {
         if (!cameraReady) return@LaunchedEffect
-        imageCapture.flashMode = if (uiState.isFlashEnabled && !uiState.isFrontCamera) {
-            ImageCapture.FLASH_MODE_ON
-        } else {
-            ImageCapture.FLASH_MODE_OFF
-        }
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener(
             {
@@ -194,6 +245,15 @@ fun CameraViewfinderScreen(
                             cameraBindFailed = true
                             return@addListener
                         }
+                    }
+                    val isFront = selector == CameraSelector.DEFAULT_FRONT_CAMERA
+                    boundIsFront = isFront
+                    canSwitchLens = cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) &&
+                        cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
+                    imageCapture.flashMode = if (uiState.isFlashEnabled && !isFront) {
+                        ImageCapture.FLASH_MODE_ON
+                    } else {
+                        ImageCapture.FLASH_MODE_OFF
                     }
 
                     cameraProvider.unbindAll()
@@ -316,7 +376,7 @@ fun CameraViewfinderScreen(
                             textAlign = TextAlign.Center
                         )
                         Button(
-                            onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                            onClick = requestOrOpenSettings,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -328,7 +388,10 @@ fun CameraViewfinderScreen(
                                 .testTag("grant_camera_button")
                         ) {
                             Text(
-                                text = stringResource(R.string.action_grant_camera),
+                                text = stringResource(
+                                    if (permissionBlocked) R.string.action_open_camera_settings
+                                    else R.string.action_grant_camera
+                                ),
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -372,7 +435,7 @@ fun CameraViewfinderScreen(
         ) {
             ViewfinderBrandBadge(hudCode = uiState.selectedScenario.hudCode)
 
-            if (cameraReady && !uiState.isFrontCamera) {
+            if (cameraReady && !boundIsFront) {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f),
@@ -473,7 +536,7 @@ fun CameraViewfinderScreen(
                                 override fun onCaptureSuccess(image: ImageProxy) {
                                     val bitmap = BitmapLoader.fromImageProxy(
                                         imageProxy = image,
-                                        mirrorHorizontal = uiState.isFrontCamera
+                                        mirrorHorizontal = boundIsFront
                                     )
                                     image.close()
                                     ContextCompat.getMainExecutor(context).execute {
@@ -498,8 +561,8 @@ fun CameraViewfinderScreen(
                 )
 
                 Surface(
-                    onClick = { if (cameraReady) onToggleCameraLens() },
-                    enabled = cameraReady,
+                    onClick = { if (cameraReady && canSwitchLens) onToggleCameraLens() },
+                    enabled = cameraReady && canSwitchLens,
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -511,7 +574,7 @@ fun CameraViewfinderScreen(
                         Icon(
                             imageVector = Icons.Rounded.Cameraswitch,
                             contentDescription = stringResource(R.string.action_switch_camera),
-                            tint = if (cameraReady) MaterialTheme.colorScheme.onSurface
+                            tint = if (cameraReady && canSwitchLens) MaterialTheme.colorScheme.onSurface
                             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                             modifier = Modifier.size(26.dp)
                         )
@@ -677,4 +740,13 @@ private fun ViewfinderReticleOverlay(modifier: Modifier = Modifier) {
             crossStroke
         )
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,6 +23,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -86,7 +92,8 @@ fun DecisionCanvasScreen(
     onSkipToManual: () -> Unit,
     onClearCandidates: () -> Unit,
     onStartDraw: () -> Unit,
-    onReturnToEditFromLocked: (focusId: String?) -> Unit
+    onReturnToEditFromLocked: (focusId: String?) -> Unit,
+    onDismissError: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     var renamingCandidate by remember { mutableStateOf<CandidateOption?>(null) }
@@ -141,6 +148,16 @@ fun DecisionCanvasScreen(
                         onRemoveCandidate = onRemoveCandidate,
                         onReturnToEditFromLocked = onReturnToEditFromLocked,
                         modifier = Modifier.fillMaxSize()
+                    )
+                    // Overlaid on the canvas so the panel and the canvas keep their size
+                    // when the message comes and goes.
+                    AiErrorBanner(
+                        uiState = uiState,
+                        onRetryAiDetection = onRetryAiDetection,
+                        onDismiss = onDismissError,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(10.dp)
                     )
                 }
 
@@ -205,14 +222,15 @@ fun DecisionCanvasScreen(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
 
-                    if (uiState.phase is DecisionPhase.ReadyToDraw) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        ScenarioRibbon(
-                            selectedScenario = uiState.selectedScenario,
-                            onSelectScenario = onSelectScenario,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    // Always laid out (disabled while busy) so the canvas below does not
+                    // change height between phases.
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ScenarioRibbon(
+                        selectedScenario = uiState.selectedScenario,
+                        onSelectScenario = onSelectScenario,
+                        enabled = uiState.phase !is DecisionPhase.Drawing && uiState.phase !is DecisionPhase.Scanning,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 Box(
@@ -235,6 +253,16 @@ fun DecisionCanvasScreen(
                         onRemoveCandidate = onRemoveCandidate,
                         onReturnToEditFromLocked = onReturnToEditFromLocked,
                         modifier = Modifier.fillMaxSize()
+                    )
+                    // Overlaid on the canvas so the panel and the canvas keep their size
+                    // when the message comes and goes.
+                    AiErrorBanner(
+                        uiState = uiState,
+                        onRetryAiDetection = onRetryAiDetection,
+                        onDismiss = onDismissError,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(10.dp)
                     )
                 }
 
@@ -345,6 +373,15 @@ private fun RenameCandidateDialog(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    // Hardware / emulator Enter does not always map to the IME action.
+                    .onPreviewKeyEvent { event ->
+                        if (event.key == Key.Enter && event.type == KeyEventType.KeyUp) {
+                            if (draft.isNotBlank()) onConfirm(draft)
+                            true
+                        } else {
+                            event.key == Key.Enter
+                        }
+                    }
                     .testTag("rename_candidate_input")
             )
         },
@@ -478,40 +515,6 @@ private fun DecisionControlDeck(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!uiState.aiErrorMessage.isNullOrBlank() && uiState.phase is DecisionPhase.ReadyToDraw) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = uiState.aiErrorMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onError,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = onRetryAiDetection,
-                        modifier = Modifier.testTag("retry_ai_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_retry_ai),
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
         AnimatedContent(
             targetState = uiState.phase::class,
             label = "controlDeckTransition"
@@ -764,6 +767,64 @@ private fun DecisionControlDeck(
                 }
 
                 is DecisionPhase.Viewfinder -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiErrorBanner(
+    uiState: DecisionUiState,
+    onRetryAiDetection: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val message = uiState.aiErrorMessage
+    if (message.isNullOrBlank() || uiState.phase !is DecisionPhase.ReadyToDraw) return
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.95f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .widthIn(max = 560.dp)
+            .fillMaxWidth()
+            .testTag("ai_error_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onError,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onRetryAiDetection,
+                modifier = Modifier.testTag("retry_ai_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.action_retry_ai),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("dismiss_ai_error_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

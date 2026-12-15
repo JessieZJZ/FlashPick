@@ -15,6 +15,10 @@ final class CameraSessionController: NSObject, ObservableObject, AVCapturePhotoC
 
     @Published var authorizationStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @Published var isCameraUnavailable: Bool = false
+    /// The lens actually in use. It can differ from the requested one on a device with a
+    /// single camera, and mirroring and flash must follow the real lens.
+    @Published var activeIsFront: Bool = false
+    @Published var canSwitchLens: Bool = false
 
     override init() {
         super.init()
@@ -78,8 +82,13 @@ final class CameraSessionController: NSObject, ObservableObject, AVCapturePhotoC
             if !self.session.isRunning {
                 self.session.startRunning()
             }
+            let isFrontLens = device.position == .front
+            let hasBoth = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil
+                && AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) != nil
             DispatchQueue.main.async {
                 self.isCameraUnavailable = false
+                self.activeIsFront = isFrontLens
+                self.canSwitchLens = hasBoth
                 self.attachRotationCoordinator(to: device)
             }
         }
@@ -234,7 +243,7 @@ struct CameraViewfinderView: View {
 
                     Spacer()
 
-                    if cameraReady && !viewModel.isFrontCamera {
+                    if cameraReady && !camera.activeIsFront {
                         Button {
                             viewModel.toggleFlash()
                         } label: {
@@ -287,18 +296,18 @@ struct CameraViewfinderView: View {
                         Spacer()
 
                         Button {
-                            guard cameraReady else { return }
+                            guard cameraReady, camera.canSwitchLens else { return }
                             viewModel.toggleCameraLens()
                             camera.configureAndStart(isFront: viewModel.isFrontCamera)
                         } label: {
                             Image(systemName: "arrow.triangle.2.circlepath.camera")
                                 .font(.system(size: 22))
-                                .foregroundStyle(cameraReady ? FlashPickColors.textPrimary : FlashPickColors.textSecondary.opacity(0.45))
+                                .foregroundStyle(cameraReady && camera.canSwitchLens ? FlashPickColors.textPrimary : FlashPickColors.textSecondary.opacity(0.45))
                                 .frame(width: 56, height: 56)
                                 .background(FlashPickColors.obsidianSurfaceContainer.opacity(0.88), in: RoundedRectangle(cornerRadius: 18))
                                 .overlay(RoundedRectangle(cornerRadius: 18).stroke(FlashPickColors.obsidianBorder, lineWidth: 1))
                         }
-                        .disabled(!cameraReady)
+                        .disabled(!cameraReady || !camera.canSwitchLens)
                         .accessibilityLabel("切换镜头")
                     }
                     .frame(maxWidth: 460)
@@ -356,7 +365,7 @@ struct CameraViewfinderView: View {
         Button {
             guard cameraReady, !viewModel.isCapturingPhoto else { return }
             viewModel.setCapturingPhoto(true)
-            let isFront = viewModel.isFrontCamera
+            let isFront = camera.activeIsFront
             camera.capturePhoto(flashEnabled: viewModel.isFlashEnabled && !isFront) { image in
                 if let image {
                     UIImpactFeedbackGenerator(style: .heavy).impactOccurred()

@@ -196,23 +196,126 @@ struct InteractiveDecisionCanvasView: View {
         min(max(value, lower), max(lower, upper))
     }
 
+    private struct TagPlacement {
+        let origin: CGPoint
+        let compact: Bool
+    }
+
+    /// Places one tag per candidate without overlap where possible (same rules as Android
+    /// `layoutCandidateTags`): focused first, then by number; a full chip above, then below,
+    /// then inside the box; on collision a small "#n" badge in the same spots. Only the
+    /// inside-corner badge may still overlap.
+    private func layoutTags(containerSize: CGSize, imageRect: CGRect) -> [UUID: TagPlacement] {
+        let tagHeight: CGFloat = 30
+        let margin: CGFloat = 6
+        let gap: CGFloat = 6
+        let inset: CGFloat = 3
+        var placed: [CGRect] = []
+        var result: [UUID: TagPlacement] = [:]
+
+        func clampY(_ y: CGFloat) -> CGFloat {
+            clamp(y, margin, containerSize.height - tagHeight - margin)
+        }
+        func spots(for box: CGRect, width: CGFloat) -> [CGRect] {
+            let x = clamp(box.minX, margin, containerSize.width - width - margin)
+            var list: [CGRect] = []
+            let above = box.minY - tagHeight - gap
+            let below = box.maxY + gap
+            if above >= margin { list.append(CGRect(x: x, y: above, width: width, height: tagHeight)) }
+            if below + tagHeight <= containerSize.height - margin {
+                list.append(CGRect(x: x, y: below, width: width, height: tagHeight))
+            }
+            return list
+        }
+        func inside(_ box: CGRect, width: CGFloat) -> CGRect {
+            CGRect(
+                x: clamp(box.minX + inset, margin, containerSize.width - width - margin),
+                y: clampY(box.minY + inset),
+                width: width,
+                height: tagHeight
+            )
+        }
+        func free(_ r: CGRect) -> Bool { !placed.contains { $0.intersects(r) } }
+        func overlap(_ r: CGRect) -> CGFloat {
+            placed.reduce(0) { total, p in
+                let i = p.intersection(r)
+                return i.isNull ? total : total + i.width * i.height
+            }
+        }
+        // Corners and centre of the box, for the small badge.
+        func insideBadgeSpots(_ box: CGRect, width: CGFloat) -> [CGRect] {
+            let xs = [box.minX + inset, box.maxX - width - inset]
+            let ys = [box.minY + inset, box.maxY - tagHeight - inset]
+            var list: [CGRect] = []
+            for y in ys { for x in xs {
+                list.append(CGRect(
+                    x: clamp(x, margin, containerSize.width - width - margin),
+                    y: clampY(y), width: width, height: tagHeight))
+            } }
+            list.append(CGRect(
+                x: clamp(box.midX - width / 2, margin, containerSize.width - width - margin),
+                y: clampY(box.midY - tagHeight / 2), width: width, height: tagHeight))
+            return list
+        }
+
+        let priority = candidates.filter { $0.id == focusedCandidateId }
+            + candidates.filter { $0.id != focusedCandidateId }
+        for option in priority {
+            let box = mapBox(option.box, in: imageRect)
+            let key = option.id.uuidString
+            let fullWidth = tagWidths[key] ?? 128
+            let compactWidth = tagWidths["c-" + key] ?? 34
+            let fullSpots = spots(for: box, width: fullWidth) + [inside(box, width: fullWidth)]
+            var chosen = fullSpots.first(where: free)
+            var compact = false
+            if chosen == nil, option.id == focusedCandidateId {
+                chosen = fullSpots.first
+            }
+            if chosen == nil {
+                compact = true
+                let badgeSpots = spots(for: box, width: compactWidth) + insideBadgeSpots(box, width: compactWidth)
+                // Prefer a free spot; when every spot is taken, the one that covers the least.
+                chosen = badgeSpots.first(where: free) ?? badgeSpots.min { overlap($0) < overlap($1) }
+            }
+            let rect = chosen ?? inside(box, width: compactWidth)
+            placed.append(rect)
+            result[option.id] = TagPlacement(origin: CGPoint(x: rect.minX, y: clampY(rect.minY)), compact: compact)
+        }
+        return result
+    }
+
     @ViewBuilder
     private func tagOverlay(containerSize: CGSize, imageRect: CGRect) -> some View {
         switch phase {
         case .readyToDraw:
+            let placements = layoutTags(containerSize: containerSize, imageRect: imageRect)
             ForEach(orderedCandidates) { option in
-                let rect = mapBox(option.box, in: imageRect)
                 let isFocused = option.id == focusedCandidateId
                 let accent = isFocused ? FlashPickColors.neonVolt : FlashPickColors.electricCyan
                 let key = option.id.uuidString
-                let tagWidth = tagWidths[key] ?? 128
-                let tagHeight: CGFloat = 30
-                let margin: CGFloat = 6
-                let tagX = clamp(rect.minX, margin, containerSize.width - tagWidth - margin)
-                let aboveY = rect.minY - tagHeight - 6
-                let belowY = min(rect.maxY + 6, max(margin, containerSize.height - tagHeight - margin))
-                let tagY = aboveY >= margin ? aboveY : belowY
+                let placement = placements[option.id] ?? TagPlacement(origin: .zero, compact: true)
 
+                if placement.compact {
+                    // Collides with a neighbour: show only the number. Tapping it focuses the
+                    // item, which brings back the full tag (Android parity).
+                    Button {
+                        onFocusCandidate(option.id)
+                    } label: {
+                        Text("#\(option.indexNumber)")
+                            .font(FlashPickFont.mono(11, weight: .bold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 6)
+                            .background(Color(hex: 0x0B101B, alpha: 0.88), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(0.85), lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("选中候选项 #\(option.indexNumber) \(option.label)")
+                    .fixedSize()
+                    .measureTagWidth("c-" + key)
+                    .offset(x: placement.origin.x, y: placement.origin.y)
+                } else {
                 HStack(spacing: 4) {
                     Button {
                         onFocusCandidate(option.id)
@@ -262,7 +365,8 @@ struct InteractiveDecisionCanvasView: View {
                 .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: 6)
                 .fixedSize()
                 .measureTagWidth(key)
-                .offset(x: tagX, y: tagY)
+                .offset(x: placement.origin.x, y: placement.origin.y)
+                }
             }
 
         case let .drawing(activeIndex, _):

@@ -28,8 +28,10 @@ import kotlin.math.max
 import kotlin.math.min
 
 private const val TAG = "VisionDetectionRepo"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+// Kept short so a stalled primary hands over to the lighter fallback quickly;
+// the worst case (both stall) stays around 25 seconds.
+private const val PRIMARY_TIMEOUT_MS = 10_000L
+private const val FALLBACK_TIMEOUT_MS = 15_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -216,6 +218,11 @@ class VisionDetectionRepository {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
+        // Same policy as iOS, where URLError network failures fall back:
+        // a dropped or timed-out connection gets one try on the fallback model.
+        if (e.causeChain().any { it is java.io.IOException }) {
+            return true
+        }
         if (e is ServerException) {
             val message = e.message.orEmpty().lowercase()
             if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
@@ -246,3 +253,6 @@ class VisionDetectionRepository {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 }
+
+private fun Throwable.causeChain(): Sequence<Throwable> =
+    generateSequence(this) { it.cause?.takeIf { cause -> cause !== it } }

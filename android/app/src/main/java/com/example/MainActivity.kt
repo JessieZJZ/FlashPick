@@ -73,7 +73,8 @@ fun FlashPickApp(
                 onSkipToManual = viewModel::skipScanningToManual,
                 onClearCandidates = viewModel::clearCandidates,
                 onStartDraw = viewModel::startRandomDraw,
-                onReturnToEditFromLocked = viewModel::returnToEditFromLocked
+                onReturnToEditFromLocked = viewModel::returnToEditFromLocked,
+                onDismissError = viewModel::dismissError
             )
         } else {
             CameraViewfinderScreen(
@@ -86,7 +87,9 @@ fun FlashPickApp(
                 onGalleryImagePicked = { uri ->
                     viewModel.onGalleryImageSelected(context, uri)
                 },
-                onDismissError = viewModel::dismissError
+                onDismissError = viewModel::dismissError,
+                hasAutoRequestedPermission = uiState.hasAutoRequestedCameraPermission,
+                onAutoRequestedPermission = viewModel::markCameraPermissionAutoRequested
             )
         }
     }

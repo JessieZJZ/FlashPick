@@ -69,8 +69,10 @@ private struct DetectedItemDTO: Decodable {
 
 final class VisionDetectionService {
 
-    private static let primaryTimeout: Double = 25
-    private static let fallbackTimeout: Double = 35
+    // Short so a stalled primary hands over to the lighter fallback quickly; the worst
+    // case (both stall) stays around 25 seconds. Same values as Android.
+    private static let primaryTimeout: Double = 10
+    private static let fallbackTimeout: Double = 15
 
     private static let transientStatusRegex = try! NSRegularExpression(pattern: "\\b(?:429|503|504)\\b")
     private static let nonTransientStatusRegex = try! NSRegularExpression(pattern: "\\b(?:400|401|403)\\b")

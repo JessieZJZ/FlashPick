@@ -42,10 +42,12 @@ struct DecisionCanvasScreen: View {
                 topActionBar
                     .padding(.horizontal, 12)
 
-                if viewModel.phase == .readyToDraw {
-                    ScenarioRibbonView(selectedScenario: viewModel.selectedScenario) { preset in
-                        viewModel.selectScenario(preset)
-                    }
+                // Always laid out (disabled while busy) so the canvas below keeps its height.
+                ScenarioRibbonView(
+                    selectedScenario: viewModel.selectedScenario,
+                    enabled: !isBusyPhase
+                ) { preset in
+                    viewModel.selectScenario(preset)
                 }
             }
             .padding(.top, 8)
@@ -135,6 +137,45 @@ struct DecisionCanvasScreen: View {
                 onRemoveCandidate: { viewModel.removeCandidate(id: $0) },
                 onReturnToEditFromLocked: { viewModel.returnToEditFromLocked(focusId: $0) }
             )
+            // Overlaid on the canvas so the canvas and the panel keep their size when the
+            // message comes and goes (Android parity).
+            .overlay(alignment: .top) { aiErrorBanner.padding(10) }
+        }
+    }
+
+    @ViewBuilder
+    private var aiErrorBanner: some View {
+        if let err = viewModel.aiErrorMessage, !err.isEmpty, viewModel.phase == .readyToDraw {
+            HStack(spacing: 4) {
+                Text(err)
+                    .font(FlashPickFont.grotesk(13))
+                    .foregroundStyle(FlashPickColors.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("重试 AI 识别") {
+                    viewModel.retryAiDetection()
+                }
+                .font(FlashPickFont.grotesk(14, weight: .bold))
+                .foregroundStyle(FlashPickColors.neonVolt)
+                .padding(.horizontal, 6)
+                .frame(minHeight: 40)
+                Button {
+                    viewModel.dismissError()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(FlashPickColors.textPrimary)
+                        .frame(width: 32, height: 32)
+                }
+                .accessibilityLabel("关闭提示")
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
+            .background(FlashPickColors.errorContainerDark.opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(FlashPickColors.errorNeonRed.opacity(0.7), lineWidth: 1))
+            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+            .frame(maxWidth: 560)
+            .transition(.opacity)
         }
     }
 
@@ -196,26 +237,6 @@ struct DecisionCanvasScreen: View {
 
     private var controlDeck: some View {
         VStack(spacing: 12) {
-            if let err = viewModel.aiErrorMessage, !err.isEmpty, viewModel.phase == .readyToDraw {
-                HStack(spacing: 8) {
-                    Text(err)
-                        .font(FlashPickFont.grotesk(13))
-                        .foregroundStyle(FlashPickColors.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("重试 AI 识别") {
-                        viewModel.retryAiDetection()
-                    }
-                    .font(FlashPickFont.grotesk(14, weight: .bold))
-                    .foregroundStyle(FlashPickColors.neonVolt)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 40)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(FlashPickColors.errorContainerDark, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(FlashPickColors.errorNeonRed.opacity(0.7), lineWidth: 1))
-            }
-
             phaseDeck
                 .animation(.easeInOut(duration: 0.2), value: phaseKind)
         }

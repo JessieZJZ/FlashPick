@@ -40,7 +40,6 @@ class DecisionViewModel(
 
     private var activeDetectionJob: Job? = null
     private var activeDrawJob: Job? = null
-    private var manualCounter = 1
 
     fun selectScenario(scenario: ScenarioPreset) {
         val previous = _uiState.value.selectedScenario
@@ -62,12 +61,15 @@ class DecisionViewModel(
         _uiState.update { it.copy(isFrontCamera = !it.isFrontCamera, isFlashEnabled = false) }
     }
 
+    fun markCameraPermissionAutoRequested() {
+        _uiState.update { it.copy(hasAutoRequestedCameraPermission = true) }
+    }
+
     fun setCapturingPhoto(capturing: Boolean) {
         _uiState.update { it.copy(isCapturingPhoto = capturing) }
     }
 
     fun onPhotoCaptured(bitmap: Bitmap) {
-        manualCounter = 1
         _uiState.update {
             it.copy(
                 capturedBitmap = bitmap,
@@ -170,9 +172,7 @@ class DecisionViewModel(
                     it.copy(
                         phase = DecisionPhase.ReadyToDraw,
                         focusedCandidateId = null,
-                        aiErrorMessage = e.localizedMessage
-                            ?.takeIf { msg -> msg.isNotBlank() }
-                            ?: "AI 识别暂时不可用，您可直接点击图片手动标记候选项。"
+                        aiErrorMessage = friendlyAiErrorMessage(e)
                     )
                 }
             }
@@ -210,11 +210,10 @@ class DecisionViewModel(
         val newOption = CandidateOption(
             id = newId,
             indexNumber = nextNum,
-            label = "手动点位 #$manualCounter",
+            label = manualLabel(nextNum),
             box = NormalizedBox(left = left, top = top, right = right, bottom = bottom),
             isManual = true
         )
-        manualCounter++
 
         _uiState.update {
             it.copy(
@@ -342,7 +341,17 @@ class DecisionViewModel(
 
         val updated = current.candidates
             .filterNot { it.id == candidateId }
-            .mapIndexed { idx, option -> option.copy(indexNumber = idx + 1) }
+            .mapIndexed { idx, option ->
+                val newIndex = idx + 1
+                // Default manual labels carry their number; keep it in step with the
+                // badge after a delete. Renamed labels are left alone.
+                val label = if (option.isManual && DEFAULT_MANUAL_LABEL.matches(option.label)) {
+                    manualLabel(newIndex)
+                } else {
+                    option.label
+                }
+                option.copy(indexNumber = newIndex, label = label)
+            }
 
         val nextFocused = if (current.focusedCandidateId == candidateId) null else current.focusedCandidateId
         _uiState.update {
@@ -358,7 +367,6 @@ class DecisionViewModel(
         if (current.phase !is DecisionPhase.ReadyToDraw && current.phase !is DecisionPhase.LockedResult) {
             return
         }
-        manualCounter = 1
         _uiState.update {
             it.copy(
                 candidates = emptyList(),
@@ -440,5 +448,27 @@ class DecisionViewModel(
 
     fun dismissError() {
         _uiState.update { it.copy(aiErrorMessage = null) }
+    }
+}
+
+private val DEFAULT_MANUAL_LABEL = Regex("^手动点位 #\\d+$")
+
+private fun manualLabel(index: Int): String = "手动点位 #$index"
+
+/**
+ * Maps a detection failure to short Chinese copy. Raw exception text is English and
+ * technical (for example "Default FirebaseApp is not initialized"), so it is only logged.
+ */
+private fun friendlyAiErrorMessage(e: Throwable): String {
+    val chain = generateSequence(e) { it.cause?.takeIf { cause -> cause !== it } }.toList()
+    val text = chain.joinToString(" ") { it.message.orEmpty() }.lowercase()
+    return when {
+        "firebaseapp is not initialized" in text || "google_app_id" in text ->
+            "未找到 Firebase 配置，AI 识别不可用，可直接点击图片手动标点。"
+        chain.any { it is java.net.UnknownHostException || it is java.net.ConnectException } ->
+            "网络连接不可用，AI 识别失败。请检查网络后重试，或直接点击图片手动标点。"
+        chain.any { it is java.io.IOException } ->
+            "网络不稳定，AI 识别失败。可点击重试，或直接点击图片手动标点。"
+        else -> "AI 识别暂时不可用，您可直接点击图片手动标记候选项。"
     }
 }
