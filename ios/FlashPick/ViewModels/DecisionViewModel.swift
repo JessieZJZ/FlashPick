@@ -26,17 +26,61 @@ final class DecisionViewModel {
         return candidates.first(where: { $0.id == winnerId })
     }
 
+    private var isLockedResult: Bool {
+        if case .lockedResult = phase { return true }
+        return false
+    }
+
     func selectScenario(_ scenario: ScenarioPreset) {
         let previous = selectedScenario
         selectedScenario = scenario
         if previous != scenario,
            let image = capturedImage,
-           (phase == .readyToDraw || winnerCandidate != nil) {
+           (phase == .readyToDraw || isLockedResult) {
             runAiDetection(image: image, scenario: scenario)
         }
     }
 
-    func onPhotoReady(_ image: UIImage) {
+    func toggleFlash() {
+        isFlashEnabled.toggle()
+    }
+
+    func toggleCameraLens() {
+        isFrontCamera.toggle()
+        isFlashEnabled = false
+    }
+
+    func setCapturingPhoto(_ capturing: Bool) {
+        isCapturingPhoto = capturing
+    }
+
+    func dismissError() {
+        aiErrorMessage = nil
+    }
+
+    /// Camera capture: front-camera shots are mirrored so they match the live preview (Android parity).
+    func onPhotoCaptured(_ image: UIImage, isFrontCamera: Bool) {
+        onPhotoReady(ImageNormalizer.normalized(image, mirrorHorizontal: isFrontCamera))
+    }
+
+    /// Called before an album item finishes loading, so the shutter shows progress (Android parity).
+    func beginGalleryImageLoad() {
+        detectionTask?.cancel()
+        drawTask?.cancel()
+        isCapturingPhoto = true
+        aiErrorMessage = nil
+    }
+
+    func onGalleryImageLoaded(_ image: UIImage?) {
+        guard let image else {
+            isCapturingPhoto = false
+            aiErrorMessage = "无法读取所选图片，请换一张再试。"
+            return
+        }
+        onPhotoReady(ImageNormalizer.normalized(image))
+    }
+
+    private func onPhotoReady(_ image: UIImage) {
         manualCounter = 1
         capturedImage = image
         candidates = []
@@ -71,27 +115,36 @@ final class DecisionViewModel {
                 let detected = try await detectionService.detectCandidates(in: image, scenario: scenario)
                 guard !Task.isCancelled else { return }
                 candidates = detected
+                focusedCandidateId = nil
                 phase = .readyToDraw
-                if detected.isEmpty {
-                    aiErrorMessage = "未自动识别到明显候选项，请直接点击图片空白处手动标点。"
-                }
+                aiErrorMessage = detected.isEmpty
+                    ? "未自动识别到明显候选项，请直接点击图片空白处手动标点。"
+                    : nil
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                print("[DecisionViewModel] AI detection failed: \(error)")
+                focusedCandidateId = nil
                 phase = .readyToDraw
-                aiErrorMessage = error.localizedDescription.isEmpty
-                    ? "AI 识别暂时不可用，您可直接点击图片手动标记候选项。"
-                    : error.localizedDescription
+                if let detectionError = error as? DetectionError {
+                    aiErrorMessage = detectionError.errorDescription
+                } else {
+                    // Raw Firebase/NSError descriptions are English and technical on iOS,
+                    // so show the same friendly fallback copy Android uses.
+                    aiErrorMessage = "AI 识别暂时不可用，您可直接点击图片手动标记候选项。"
+                }
             }
         }
     }
 
     func focusCandidate(_ id: UUID?) {
-        guard phase == .readyToDraw else { return }
+        guard phase == .readyToDraw, focusedCandidateId != id else { return }
         focusedCandidateId = id
     }
 
     func clearFocus() {
-        focusedCandidateId = nil
+        if focusedCandidateId != nil {
+            focusedCandidateId = nil
+        }
     }
 
     func addManualCandidate(centerX: CGFloat, centerY: CGFloat) {
@@ -190,6 +243,7 @@ final class DecisionViewModel {
     }
 
     func clearCandidates() {
+        guard phase == .readyToDraw || isLockedResult else { return }
         manualCounter = 1
         candidates = []
         focusedCandidateId = nil
@@ -203,6 +257,7 @@ final class DecisionViewModel {
 
         let totalOptions = candidates.count
         let winnerIndex = Int.random(in: 0..<totalOptions)
+        let winnerId = candidates[winnerIndex].id
         let totalHops = max(totalOptions + 6, Int.random(in: 16...22))
 
         var sequence: [Int] = []
@@ -210,7 +265,7 @@ final class DecisionViewModel {
         for step in 0..<(totalHops - 1) {
             var nextIdx = Int.random(in: 0..<totalOptions)
             if nextIdx == prev {
-                nextIdx = (nextIdx + 1) % totalOptions
+                nextIdx = (nextIdx + 1 + Int.random(in: 0..<max(1, totalOptions - 1))) % totalOptions
             }
             if step == totalHops - 2 && nextIdx == winnerIndex {
                 nextIdx = (winnerIndex + 1) % totalOptions
@@ -238,8 +293,7 @@ final class DecisionViewModel {
 
             try? await Task.sleep(nanoseconds: 140_000_000)
             guard !Task.isCancelled else { return }
-            let winner = candidates[winnerIndex]
-            phase = .lockedResult(winnerId: winner.id)
+            phase = .lockedResult(winnerId: winnerId)
             lockHaptic.notificationOccurred(.success)
         }
     }

@@ -8,7 +8,8 @@ options:
 packages:
   Firebase:
     url: https://github.com/firebase/firebase-ios-sdk
-    from: "11.12.0"
+    # 13.x: FirebaseAI module is named FirebaseAILogic and supports ThinkingConfig(thinkingLevel:)
+    from: "13.3.0"
 
 targets:
   FlashPick:
@@ -16,21 +17,49 @@ targets:
     platform: iOS
     sources:
       - path: FlashPick
+    # XcodeGen (re)writes FlashPick/Info.plist from these properties on every
+    # `xcodegen generate`, so edit keys here rather than in the plist itself.
     info:
       path: FlashPick/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
+        CFBundleDisplayName: 闪选
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSCameraUsageDescription: 闪选需要使用相机拍摄眼前的刮刮乐、菜品、穿搭或包包，以自动识别候选项并帮您随机做决定。
+        NSPhotoLibraryUsageDescription: 闪选需要读取您选择的照片以识别画面中的候选项。
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIUserInterfaceStyle: Dark
+        UIAppFonts:
+          - SpaceGrotesk.ttf
+          - JetBrainsMono.ttf
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aistudio.flashpick.ios
-        PRODUCT_NAME: 闪选
+        PRODUCT_NAME: FlashPick
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        DEVELOPMENT_LANGUAGE: zh-Hans
     dependencies:
       - package: Firebase
         product: FirebaseCore
       - package: Firebase
         product: FirebaseAppCheck
       - package: Firebase
-        product: FirebaseAI
+        product: FirebaseAILogic

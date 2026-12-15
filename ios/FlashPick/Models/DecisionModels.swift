@@ -44,7 +44,7 @@ enum ScenarioPreset: String, CaseIterable, Identifiable {
         case .free: return "sparkles"
         case .lottery: return "ticket.fill"
         case .lunch: return "fork.knife"
-        case .outfit: return "tshirt.fill"
+        case .outfit: return "hanger"
         case .bag: return "bag.fill"
         }
     }
