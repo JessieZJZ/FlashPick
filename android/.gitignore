@@ -16,3 +16,6 @@
 local.properties
 .env
 debug.keystore
+
+# Firebase config (per developer, not committed)
+google-services.json
