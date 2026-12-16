@@ -62,7 +62,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         val shown = (prompt as? UpdatePrompt.Available)?.takeUnless { !it.forced && skippedOptionalUpdate }
         val previous = _uiState.value.prompt
 
-        if (shown == null || shown.targetVersion != previous?.targetVersion || shown.downloadUrl != previous?.downloadUrl) {
+        if (shown == null || shown.targetVersion != previous?.targetVersion || shown.downloadUrl != previous.downloadUrl) {
             // A different (or no) update than before: anything downloaded so far no longer applies.
             downloadJob?.cancel()
             downloadedApk = null
