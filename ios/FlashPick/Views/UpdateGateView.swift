@@ -16,6 +16,7 @@ struct UpdateGateView: View {
                 // Swallow taps so nothing behind a forced dialog can be used.
                 .contentShape(Rectangle())
                 .onTapGesture { if !prompt.forced { onLater() } }
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("UPDATE · v\(prompt.targetVersion)")
@@ -65,6 +66,9 @@ struct UpdateGateView: View {
             .padding(.horizontal, 28)
             .accessibilityIdentifier("update_dialog")
         }
+        // VoiceOver stays inside the dialog instead of reaching the controls behind it.
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
         .transition(.opacity)
     }
 }

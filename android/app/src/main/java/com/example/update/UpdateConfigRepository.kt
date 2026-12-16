@@ -8,7 +8,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import com.google.firebase.remoteconfig.FirebaseRemoteConfigSettings
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /** Remote Config parameter names. Keep in sync with docs/remote-config-update.md and the iOS app. */
@@ -54,13 +53,15 @@ class UpdateConfigRepository(context: Context) {
     /** The values activated by the last successful fetch (kept on disk), so a forced update also holds offline. */
     fun cached(): UpdateConfig = read()
 
-    /** Fetches the latest values; null when the fetch fails or times out. */
+    /**
+     * Fetches the latest values; null when the fetch fails. It runs in the background, so it
+     * waits for the fetch however long it takes: a slow network still updates the dialog of this
+     * launch (e.g. a forced update that was turned off goes away) instead of only the next one.
+     */
     suspend fun refresh(): UpdateConfig? {
         val rc = remoteConfig ?: return null
-        val ok = withTimeoutOrNull((FETCH_TIMEOUT_SECONDS + 2) * 1000) {
-            rc.fetchAndActivate().awaitSuccess()
-        } ?: false
-        if (!ok) Log.w(TAG, "Remote Config fetch failed or timed out; keeping cached values.")
+        val ok = rc.fetchAndActivate().awaitSuccess()
+        if (!ok) Log.w(TAG, "Remote Config fetch failed; keeping cached values.")
         return if (ok) read() else null
     }
 
