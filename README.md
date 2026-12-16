@@ -38,3 +38,7 @@ FlashPick/
 - iOS：见 [`ios/README.md`](ios/README.md)
 
 两端都通过 Firebase AI Logic 调用 Gemini（主模型 `gemini-4-hydrogen` 超时 25 秒或遇到临时性错误时自动降级到 `gemini-3.5-flash-lite`，降级后超时 35 秒），并启用 Firebase App Check，不需要在客户端放 Gemini API Key。
+
+## 强制更新 / 建议更新
+
+两端每次启动都会读取 Firebase Remote Config 判断是否需要更新（低于最低版本强制更新，低于最新版本建议更新，文案中英双语可在后台配置；Android 应用内下载 APK 安装，iOS 跳转 App Store）。参数和控制台操作见 [`docs/remote-config-update.md`](docs/remote-config-update.md)。

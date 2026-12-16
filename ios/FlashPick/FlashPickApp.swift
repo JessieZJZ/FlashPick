@@ -15,6 +15,7 @@ private final class FlashPickAppCheckFactory: NSObject, AppCheckProviderFactory 
 @main
 struct FlashPickApp: App {
     @State private var viewModel = DecisionViewModel()
+    @State private var updateViewModel = UpdateViewModel()
 
     init() {
         AppCheck.setAppCheckProviderFactory(FlashPickAppCheckFactory())
@@ -26,14 +27,17 @@ struct FlashPickApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootContentView(viewModel: viewModel)
+            RootContentView(viewModel: viewModel, updateViewModel: updateViewModel)
                 .preferredColorScheme(.dark)
+                // Forced / suggested update check, once per launch (Firebase Remote Config).
+                .task { updateViewModel.checkOnLaunch() }
         }
     }
 }
 
 private struct RootContentView: View {
     @Bindable var viewModel: DecisionViewModel
+    let updateViewModel: UpdateViewModel
 
     var body: some View {
         ZStack {
@@ -46,7 +50,18 @@ private struct RootContentView: View {
                 CameraViewfinderView(viewModel: viewModel)
                     .transition(.opacity)
             }
+
+            if let prompt = updateViewModel.prompt {
+                UpdateGateView(
+                    prompt: prompt,
+                    texts: updateViewModel.texts,
+                    onUpdate: updateViewModel.openStore,
+                    onLater: updateViewModel.later
+                )
+                .zIndex(10)
+            }
         }
         .animation(.easeInOut(duration: 0.22), value: viewModel.phase == .viewfinder)
+        .animation(.easeInOut(duration: 0.2), value: updateViewModel.prompt)
     }
 }

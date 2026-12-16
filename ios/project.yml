@@ -63,3 +63,22 @@ targets:
         product: FirebaseAppCheck
       - package: Firebase
         product: FirebaseAILogic
+      - package: Firebase
+        product: FirebaseRemoteConfig
+    scheme:
+      testTargets:
+        - FlashPickTests
+
+  # Unit tests for the update gate logic (run: xcodebuild test -scheme FlashPick -destination 'platform=iOS Simulator,name=iPhone 16').
+  FlashPickTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FlashPickTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aistudio.flashpick.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+    dependencies:
+      - target: FlashPick

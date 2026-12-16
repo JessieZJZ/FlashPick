@@ -10,6 +10,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -19,6 +20,7 @@ import com.example.ai.configureAppCheck
 import com.example.model.DecisionPhase
 import com.example.ui.canvas.DecisionCanvasScreen
 import com.example.ui.theme.FlashPickTheme
+import com.example.ui.update.UpdateGate
 import com.example.ui.viewfinder.CameraViewfinderScreen
 import com.example.viewmodel.DecisionViewModel
 
@@ -37,7 +39,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             FlashPickTheme {
-                FlashPickApp()
+                Box {
+                    FlashPickApp()
+                    // Forced / suggested update check, once per launch (Firebase Remote Config).
+                    UpdateGate()
+                }
             }
         }
     }
