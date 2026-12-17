@@ -9,5 +9,6 @@ build/
 .swiftpm/
 *.xcworkspace/xcuserdata/
 
-# Firebase app config — download it from the Firebase console for your own project
-GoogleService-Info.plist
+# Firebase app configs (production GoogleService-Info.plist, test GoogleService-Info-Dev.plist)
+# — download them from the Firebase console, see docs/firebase-test-vs-prod.md
+GoogleService-Info*.plist

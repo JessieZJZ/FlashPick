@@ -75,6 +75,8 @@
 
 ## 在 Firebase 控制台配置
 
+> Debug 包读的是**测试项目**的 Remote Config，Release 包读正式项目（见 [`firebase-test-vs-prod.md`](firebase-test-vs-prod.md)）。用 Debug 包测试更新弹窗时，把参数配在测试项目里。
+
 1. 打开 [Firebase 控制台](https://console.firebase.google.com/) → 选择 FlashPick 项目 → 左侧「运行 → Remote Config」（英文界面为 Run → Remote Config）。
 2. 点「添加参数」，参数名填上表中的名字，数据类型选 String（文案可以选 JSON），在默认值里填写内容，保存。
 3. 全部参数加好后，点右上角「**发布更改**」。不点发布不会生效。

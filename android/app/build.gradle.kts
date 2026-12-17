@@ -80,6 +80,16 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+// Debug builds talk to the free-tier test Firebase project, release builds to the paid production
+// one (docs/firebase-test-vs-prod.md). The google-services plugin picks src/<buildType>/ first and
+// falls back to app/google-services.json, so warn when a debug build would silently use production.
+if (!file("src/debug/google-services.json").exists() && file("google-services.json").exists()) {
+  logger.warn(
+    "w: android/app/src/debug/google-services.json not found: Debug builds will use the " +
+      "production Firebase project (paid Gemini quota). See docs/firebase-test-vs-prod.md."
+  )
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

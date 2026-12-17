@@ -22,6 +22,7 @@
    ```
    首次打开时 Xcode 会拉取 Firebase Apple SDK（13.3.0 及以上的 13.x，`ThinkingConfig(thinkingLevel:)` 需要该版本）。
 2. 在 [Firebase 控制台](https://console.firebase.google.com/) 为同一个项目添加 iOS 应用（Bundle ID `com.aistudio.flashpick.ios`），下载 `GoogleService-Info.plist` 放到 `ios/FlashPick/`（已被 `.gitignore` 忽略），然后重新运行 `xcodegen generate`。
+   Debug 构建优先使用测试项目（不关联结算、走 Gemini 免费额度）的配置：把测试项目的 plist 改名为 `GoogleService-Info-Dev.plist` 放在同一目录，Release 构建会自动排除它，见 [`docs/firebase-test-vs-prod.md`](../docs/firebase-test-vs-prod.md)。
    没有这个文件时 App 仍可运行，识别会直接提示「未找到 Firebase 配置」，可以手动标点抽选。
 3. 选择真机或模拟器后 **Run (⌘R)**。Debug 构建使用 App Check Debug Provider，控制台会打印调试令牌，在 Firebase 控制台注册后即可调用。
    Release 构建使用 App Attest，需要在 Apple Developer 后台为该 App ID 开启 App Attest 能力。
