@@ -18,7 +18,7 @@ Gemini Developer API 的免费额度是按 Google Cloud 项目算的：项目一
 免费额度有每分钟 / 每天的请求上限（在 [AI Studio 的 Rate limit 页面](https://aistudio.google.com/rate-limit) 查看）。2026-12-17 实测：
 
 - `gemini-4-hydrogen` 每个项目每天只有 20 次（`GenerateRequestsPerDayPerProjectPerModel-FreeTier`），而且额度用完前也经常挂起不返回。所以 **Debug 包不调用主模型**，直接用 `gemini-3.5-flash-lite`；Release 包仍是「`gemini-4-hydrogen` → `gemini-3.5-flash-lite`」。主模型只能用 Release 包在正式项目上测。
-- `gemini-3.5-flash-lite` 高峰期会报 `429 Gemini Developer API is overloaded`（`GEMINI_DEVELOPER_OVERLOADED`），而且是在 HTTP 200 的流中途插入错误 JSON。Android SDK 会把它变成看不出原因的 `JsonDecodingException`，App 把这类错误当作临时性错误；Debug 包隔 1.5 秒重试一次。
+- `gemini-3.5-flash-lite` 高峰期会报 `429 Gemini Developer API is overloaded`（`GEMINI_DEVELOPER_OVERLOADED`），而且是在 HTTP 200 的流中途插入错误 JSON。Android SDK 会把它变成看不出原因的 `JsonDecodingException`，iOS SDK 报成 `internalError(BackendError 429)`，App 把这两种都当作临时性错误。Debug 包遇到时会隔 2 秒、4 秒最多再重试两次。
 
 另外免费层的请求内容可能被 Google 用于改进产品，测试时不要用敏感照片。
 

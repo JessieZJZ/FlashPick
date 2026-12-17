@@ -73,8 +73,8 @@ final class VisionDetectionService {
     // case (both stall) stays around 25 seconds. Same values as Android.
     private static let primaryTimeout: Double = 10
     private static let fallbackTimeout: Double = 15
-    // Pause before the free-tier retry, so a momentary "overloaded" has a chance to clear.
-    private static let freeTierRetryDelay: Double = 1.5
+    // Pauses before the free-tier retries, so a momentary "overloaded" has a chance to clear.
+    private static let freeTierRetryDelays: [Double] = [2, 4]
 
     private static let transientStatusRegex = try! NSRegularExpression(pattern: "\\b(?:429|503|504)\\b")
     private static let nonTransientStatusRegex = try! NSRegularExpression(pattern: "\\b(?:400|401|403)\\b")
@@ -148,6 +148,7 @@ final class VisionDetectionService {
     // MARK: - Primary / fallback orchestration (same policy as Android `runWithFallback`)
 
     private struct Attempt {
+        let name: String
         let model: GenerativeModel
         let timeout: Double
         var delayBefore: Double = 0
@@ -156,17 +157,20 @@ final class VisionDetectionService {
     /// Release (paid production project): gemini-4-hydrogen, then gemini-3.5-flash-lite.
     /// Debug (free-tier test project, see docs/firebase-test-vs-prod.md): the free tier allows only
     /// ~20 gemini-4-hydrogen requests per day and stalls instead of answering long before that, so
-    /// Debug goes straight to gemini-3.5-flash-lite and retries it once when it is overloaded.
+    /// Debug goes straight to gemini-3.5-flash-lite and retries it twice (after 2 s, then 4 s)
+    /// when it is overloaded.
     private func makeAttempts() -> [Attempt] {
         #if DEBUG
-        return [
-            Attempt(model: fallbackModel, timeout: Self.fallbackTimeout),
-            Attempt(model: fallbackModel, timeout: Self.fallbackTimeout, delayBefore: Self.freeTierRetryDelay),
-        ]
+        let lite = fallbackModel
+        return [Attempt(name: "gemini-3.5-flash-lite", model: lite, timeout: Self.fallbackTimeout)]
+            + Self.freeTierRetryDelays.enumerated().map { index, delay in
+                Attempt(name: "gemini-3.5-flash-lite (retry \(index + 1))", model: lite,
+                        timeout: Self.fallbackTimeout, delayBefore: delay)
+            }
         #else
         return [
-            Attempt(model: primaryModel, timeout: Self.primaryTimeout),
-            Attempt(model: fallbackModel, timeout: Self.fallbackTimeout),
+            Attempt(name: "gemini-4-hydrogen", model: primaryModel, timeout: Self.primaryTimeout),
+            Attempt(name: "gemini-3.5-flash-lite", model: fallbackModel, timeout: Self.fallbackTimeout),
         ]
         #endif
     }
@@ -189,8 +193,10 @@ final class VisionDetectionService {
             } catch DetectionError.timeout {
                 // Timed out: try the next model, if any.
                 if isLast { throw DetectionError.timeout }
+                print("[VisionDetection] \(attempt.name) timed out after \(attempt.timeout)s; trying next")
             } catch {
                 guard !isLast, Self.isTransientFailure(error) else { throw error }
+                print("[VisionDetection] \(attempt.name) hit transient error; trying next: \(error)")
             }
         }
         throw DetectionError.timeout

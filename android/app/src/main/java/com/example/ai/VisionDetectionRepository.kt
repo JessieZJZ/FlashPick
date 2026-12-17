@@ -34,8 +34,8 @@ private const val TAG = "VisionDetectionRepo"
 // the worst case (both stall) stays around 25 seconds.
 private const val PRIMARY_TIMEOUT_MS = 10_000L
 private const val FALLBACK_TIMEOUT_MS = 15_000L
-// Pause before the free-tier retry, so a momentary "overloaded" has a chance to clear.
-private const val FREE_TIER_RETRY_DELAY_MS = 1_500L
+// Pauses before the free-tier retries, so a momentary "overloaded" has a chance to clear.
+private val FREE_TIER_RETRY_DELAYS_MS = listOf(2_000L, 4_000L)
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -256,19 +256,20 @@ class VisionDetectionRepository {
      * Release (paid production project): gemini-4-hydrogen, then gemini-3.5-flash-lite.
      * Debug (free-tier test project, see docs/firebase-test-vs-prod.md): the free tier allows only
      * ~20 gemini-4-hydrogen requests per day and stalls instead of answering long before that, so
-     * Debug goes straight to gemini-3.5-flash-lite and retries it once when it is overloaded.
+     * Debug goes straight to gemini-3.5-flash-lite and retries it twice (after 2 s, then 4 s)
+     * when it is overloaded.
      */
     private val attempts: List<Attempt> =
         if (BuildConfig.AI_FREE_TIER) {
-            listOf(
-                Attempt("gemini-3.5-flash-lite", { fallbackModel }, FALLBACK_TIMEOUT_MS),
-                Attempt(
-                    "gemini-3.5-flash-lite (retry)",
-                    { fallbackModel },
-                    FALLBACK_TIMEOUT_MS,
-                    delayBeforeMs = FREE_TIER_RETRY_DELAY_MS
-                )
-            )
+            listOf(Attempt("gemini-3.5-flash-lite", { fallbackModel }, FALLBACK_TIMEOUT_MS)) +
+                FREE_TIER_RETRY_DELAYS_MS.mapIndexed { i, delayMs ->
+                    Attempt(
+                        "gemini-3.5-flash-lite (retry ${i + 1})",
+                        { fallbackModel },
+                        FALLBACK_TIMEOUT_MS,
+                        delayBeforeMs = delayMs
+                    )
+                }
         } else {
             listOf(
                 Attempt("gemini-4-hydrogen", { primaryModel }, PRIMARY_TIMEOUT_MS),
