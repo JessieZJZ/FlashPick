@@ -32,8 +32,18 @@ struct InteractiveDecisionCanvasView: View {
     @State private var dragTarget: CanvasDragTarget? = nil
     @State private var lastDragLocation: CGPoint? = nil
     @State private var isDragging: Bool = false
-    @State private var scanProgress: CGFloat = 0
-    @State private var pulseProgress: CGFloat = 0
+    /// Measured tag widths so tags can be clamped inside the canvas (Android `onSizeChanged`).
+    @State private var tagWidths: [String: CGFloat] = [:]
+
+    /// Same role as Android `viewConfiguration.touchSlop` (~8dp): one threshold for drag vs tap.
+    private let touchSlop: CGFloat = 8
+
+    private var needsAnimation: Bool {
+        switch phase {
+        case .scanning, .lockedResult: return true
+        default: return false
+        }
+    }
 
     private var orderedCandidates: [CandidateOption] {
         guard let focused = focusedCandidateId else { return candidates }
@@ -51,78 +61,85 @@ struct InteractiveDecisionCanvasView: View {
                     .scaledToFit()
                     .frame(width: geo.size.width, height: geo.size.height)
 
-                // 2. Vector Neon Overlay + Unified Drag/Resize/Tap Gesture
-                Canvas { ctx, _ in
-                    guard imageRect.width > 0, imageRect.height > 0 else { return }
+                // 2. Vector Neon Overlay + Unified Drag/Resize/Tap Gesture.
+                // Driven by TimelineView: Canvas content is not animatable, so a
+                // withAnimation(repeatForever) on @State would just jump to the end value.
+                TimelineView(.animation(paused: !needsAnimation)) { timeline in
+                    let elapsed = timeline.date.timeIntervalSinceReferenceDate
+                    let scanProgress = Self.scanProgress(at: elapsed)
+                    let pulseProgress = Self.pulseProgress(at: elapsed)
+                    Canvas { ctx, _ in
+                        guard imageRect.width > 0, imageRect.height > 0 else { return }
 
-                    switch phase {
-                    case .scanning:
-                        drawScanningBeam(ctx: &ctx, imageRect: imageRect, progress: scanProgress)
+                        switch phase {
+                        case .scanning:
+                            drawScanningBeam(ctx: &ctx, imageRect: imageRect, progress: scanProgress)
 
-                    case .readyToDraw:
-                        for option in orderedCandidates {
-                            let rect = mapBox(option.box, in: imageRect)
-                            let isFocused = option.id == focusedCandidateId
-                            let metrics = adaptiveMetrics(for: rect, emphasis: isFocused)
-                            let displayRect = isFocused ? expandClamped(rect, by: metrics.outwardPad * 0.5, bounds: imageRect) : rect
-                            drawCandidateFrame(
-                                ctx: &ctx,
-                                rect: displayRect,
-                                color: isFocused ? FlashPickColors.neonVolt : FlashPickColors.electricCyan,
-                                fillAlpha: isFocused ? 0.08 : 0.05,
-                                metrics: metrics,
-                                glow: isFocused
-                            )
-                            if isFocused {
-                                drawResizeHandles(ctx: &ctx, rect: rect, accent: FlashPickColors.neonVolt)
+                        case .readyToDraw:
+                            for option in orderedCandidates {
+                                let rect = mapBox(option.box, in: imageRect)
+                                let isFocused = option.id == focusedCandidateId
+                                let metrics = adaptiveMetrics(for: rect, emphasis: isFocused)
+                                let displayRect = isFocused ? expandClamped(rect, by: metrics.outwardPad * 0.5, bounds: imageRect) : rect
+                                drawCandidateFrame(
+                                    ctx: &ctx,
+                                    rect: displayRect,
+                                    color: isFocused ? FlashPickColors.neonVolt : FlashPickColors.electricCyan,
+                                    fillAlpha: isFocused ? 0.08 : 0.05,
+                                    metrics: metrics,
+                                    glow: isFocused
+                                )
+                                if isFocused {
+                                    drawResizeHandles(ctx: &ctx, rect: rect, accent: FlashPickColors.neonVolt)
+                                }
                             }
+
+                        case let .drawing(activeIndex, _):
+                            ctx.fill(Path(imageRect), with: .color(Color.black.opacity(0.34)))
+                            for (idx, option) in candidates.enumerated() {
+                                let rect = mapBox(option.box, in: imageRect)
+                                let isActive = idx == activeIndex
+                                let metrics = adaptiveMetrics(for: rect, emphasis: isActive)
+                                let displayRect = isActive ? expandClamped(rect, by: metrics.outwardPad, bounds: imageRect) : rect
+                                drawCandidateFrame(
+                                    ctx: &ctx,
+                                    rect: displayRect,
+                                    color: isActive ? FlashPickColors.neonVolt : FlashPickColors.electricCyan.opacity(0.3),
+                                    fillAlpha: isActive ? 0.10 : 0.02,
+                                    metrics: metrics,
+                                    glow: isActive
+                                )
+                            }
+
+                        case let .lockedResult(winnerId):
+                            if let winner = candidates.first(where: { $0.id == winnerId }) {
+                                let rawRect = mapBox(winner.box, in: imageRect)
+                                let metrics = adaptiveMetrics(for: rawRect, emphasis: true)
+                                let displayRect = expandClamped(rawRect, by: metrics.outwardPad, bounds: imageRect)
+
+                                drawSpotlightScrim(ctx: &ctx, cutout: displayRect, bounds: imageRect)
+
+                                let pulseOut = metrics.bracketWidth + 2 + pulseProgress * 14
+                                let pulseRect = displayRect.insetBy(dx: -pulseOut, dy: -pulseOut)
+                                ctx.stroke(
+                                    Path(roundedRect: pulseRect, cornerRadius: metrics.cornerRadius + 4),
+                                    with: .color(FlashPickColors.cyberMagenta.opacity((1 - pulseProgress) * 0.8)),
+                                    lineWidth: min(2, metrics.bracketWidth)
+                                )
+
+                                drawCandidateFrame(
+                                    ctx: &ctx,
+                                    rect: displayRect,
+                                    color: FlashPickColors.neonVolt,
+                                    fillAlpha: 0.02,
+                                    metrics: metrics,
+                                    glow: true
+                                )
+                            }
+
+                        case .viewfinder:
+                            break
                         }
-
-                    case let .drawing(activeIndex, _):
-                        ctx.fill(Path(imageRect), with: .color(Color.black.opacity(0.34)))
-                        for (idx, option) in candidates.enumerated() {
-                            let rect = mapBox(option.box, in: imageRect)
-                            let isActive = idx == activeIndex
-                            let metrics = adaptiveMetrics(for: rect, emphasis: isActive)
-                            let displayRect = isActive ? expandClamped(rect, by: metrics.outwardPad, bounds: imageRect) : rect
-                            drawCandidateFrame(
-                                ctx: &ctx,
-                                rect: displayRect,
-                                color: isActive ? FlashPickColors.neonVolt : FlashPickColors.electricCyan.opacity(0.3),
-                                fillAlpha: isActive ? 0.10 : 0.02,
-                                metrics: metrics,
-                                glow: isActive
-                            )
-                        }
-
-                    case let .lockedResult(winnerId):
-                        if let winner = candidates.first(where: { $0.id == winnerId }) {
-                            let rawRect = mapBox(winner.box, in: imageRect)
-                            let metrics = adaptiveMetrics(for: rawRect, emphasis: true)
-                            let displayRect = expandClamped(rawRect, by: metrics.outwardPad, bounds: imageRect)
-
-                            drawSpotlightScrim(ctx: &ctx, cutout: displayRect, bounds: imageRect)
-
-                            let pulseOut = metrics.bracketWidth + 2 + pulseProgress * 14
-                            let pulseRect = displayRect.insetBy(dx: -pulseOut, dy: -pulseOut)
-                            ctx.stroke(
-                                Path(roundedRect: pulseRect, cornerRadius: metrics.cornerRadius + 4),
-                                with: .color(FlashPickColors.cyberMagenta.opacity((1 - pulseProgress) * 0.8)),
-                                lineWidth: min(2, metrics.bracketWidth)
-                            )
-
-                            drawCandidateFrame(
-                                ctx: &ctx,
-                                rect: displayRect,
-                                color: FlashPickColors.neonVolt,
-                                fillAlpha: 0.02,
-                                metrics: metrics,
-                                glow: true
-                            )
-                        }
-
-                    case .viewfinder:
-                        break
                     }
                 }
                 .contentShape(Rectangle())
@@ -141,29 +158,164 @@ struct InteractiveDecisionCanvasView: View {
                     tagOverlay(containerSize: geo.size, imageRect: imageRect)
                 }
             }
-        }
-        .onAppear {
-            withAnimation(.linear(duration: 1.75).repeatForever(autoreverses: true)) {
-                scanProgress = 1
-            }
-            withAnimation(.easeOut(duration: 1.2).repeatForever(autoreverses: false)) {
-                pulseProgress = 1
+            .onPreferenceChange(TagWidthPreferenceKey.self) { widths in
+                tagWidths.merge(widths) { _, new in new }
             }
         }
+    }
+
+    /// Android: tween(1750ms, Linear), RepeatMode.Reverse.
+    private static func scanProgress(at elapsed: TimeInterval) -> CGFloat {
+        let period = 1.75
+        let phase = elapsed.truncatingRemainder(dividingBy: period * 2) / period
+        return CGFloat(phase <= 1 ? phase : 2 - phase)
+    }
+
+    /// Android: tween(1200ms, FastOutSlowInEasing), RepeatMode.Restart.
+    private static func pulseProgress(at elapsed: TimeInterval) -> CGFloat {
+        let t = elapsed.truncatingRemainder(dividingBy: 1.2) / 1.2
+        return CGFloat(fastOutSlowIn(t))
+    }
+
+    /// cubic-bezier(0.4, 0, 0.2, 1), solved for y at x = t.
+    private static func fastOutSlowIn(_ t: Double) -> Double {
+        let p1x = 0.4, p1y = 0.0, p2x = 0.2, p2y = 1.0
+        func bezier(_ s: Double, _ a: Double, _ b: Double) -> Double {
+            let inv = 1 - s
+            return 3 * inv * inv * s * a + 3 * inv * s * s * b + s * s * s
+        }
+        var lo = 0.0, hi = 1.0, s = t
+        for _ in 0..<20 {
+            s = (lo + hi) / 2
+            if bezier(s, p1x, p2x) < t { lo = s } else { hi = s }
+        }
+        return bezier(s, p1y, p2y)
+    }
+
+    private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat {
+        min(max(value, lower), max(lower, upper))
+    }
+
+    private struct TagPlacement {
+        let origin: CGPoint
+        let compact: Bool
+    }
+
+    /// Places one tag per candidate without overlap where possible (same rules as Android
+    /// `layoutCandidateTags`): focused first, then by number; a full chip above, then below,
+    /// then inside the box; on collision a small "#n" badge in the same spots. Only the
+    /// inside-corner badge may still overlap.
+    private func layoutTags(containerSize: CGSize, imageRect: CGRect) -> [UUID: TagPlacement] {
+        let tagHeight: CGFloat = 30
+        let margin: CGFloat = 6
+        let gap: CGFloat = 6
+        let inset: CGFloat = 3
+        var placed: [CGRect] = []
+        var result: [UUID: TagPlacement] = [:]
+
+        func clampY(_ y: CGFloat) -> CGFloat {
+            clamp(y, margin, containerSize.height - tagHeight - margin)
+        }
+        func spots(for box: CGRect, width: CGFloat) -> [CGRect] {
+            let x = clamp(box.minX, margin, containerSize.width - width - margin)
+            var list: [CGRect] = []
+            let above = box.minY - tagHeight - gap
+            let below = box.maxY + gap
+            if above >= margin { list.append(CGRect(x: x, y: above, width: width, height: tagHeight)) }
+            if below + tagHeight <= containerSize.height - margin {
+                list.append(CGRect(x: x, y: below, width: width, height: tagHeight))
+            }
+            return list
+        }
+        func inside(_ box: CGRect, width: CGFloat) -> CGRect {
+            CGRect(
+                x: clamp(box.minX + inset, margin, containerSize.width - width - margin),
+                y: clampY(box.minY + inset),
+                width: width,
+                height: tagHeight
+            )
+        }
+        func free(_ r: CGRect) -> Bool { !placed.contains { $0.intersects(r) } }
+        func overlap(_ r: CGRect) -> CGFloat {
+            placed.reduce(0) { total, p in
+                let i = p.intersection(r)
+                return i.isNull ? total : total + i.width * i.height
+            }
+        }
+        // Corners and centre of the box, for the small badge.
+        func insideBadgeSpots(_ box: CGRect, width: CGFloat) -> [CGRect] {
+            let xs = [box.minX + inset, box.maxX - width - inset]
+            let ys = [box.minY + inset, box.maxY - tagHeight - inset]
+            var list: [CGRect] = []
+            for y in ys { for x in xs {
+                list.append(CGRect(
+                    x: clamp(x, margin, containerSize.width - width - margin),
+                    y: clampY(y), width: width, height: tagHeight))
+            } }
+            list.append(CGRect(
+                x: clamp(box.midX - width / 2, margin, containerSize.width - width - margin),
+                y: clampY(box.midY - tagHeight / 2), width: width, height: tagHeight))
+            return list
+        }
+
+        let priority = candidates.filter { $0.id == focusedCandidateId }
+            + candidates.filter { $0.id != focusedCandidateId }
+        for option in priority {
+            let box = mapBox(option.box, in: imageRect)
+            let key = option.id.uuidString
+            let fullWidth = tagWidths[key] ?? 128
+            let compactWidth = tagWidths["c-" + key] ?? 34
+            let fullSpots = spots(for: box, width: fullWidth) + [inside(box, width: fullWidth)]
+            var chosen = fullSpots.first(where: free)
+            var compact = false
+            if chosen == nil, option.id == focusedCandidateId {
+                chosen = fullSpots.first
+            }
+            if chosen == nil {
+                compact = true
+                let badgeSpots = spots(for: box, width: compactWidth) + insideBadgeSpots(box, width: compactWidth)
+                // Prefer a free spot; when every spot is taken, the one that covers the least.
+                chosen = badgeSpots.first(where: free) ?? badgeSpots.min { overlap($0) < overlap($1) }
+            }
+            let rect = chosen ?? inside(box, width: compactWidth)
+            placed.append(rect)
+            result[option.id] = TagPlacement(origin: CGPoint(x: rect.minX, y: clampY(rect.minY)), compact: compact)
+        }
+        return result
     }
 
     @ViewBuilder
     private func tagOverlay(containerSize: CGSize, imageRect: CGRect) -> some View {
         switch phase {
         case .readyToDraw:
+            let placements = layoutTags(containerSize: containerSize, imageRect: imageRect)
             ForEach(orderedCandidates) { option in
-                let rect = mapBox(option.box, in: imageRect)
                 let isFocused = option.id == focusedCandidateId
                 let accent = isFocused ? FlashPickColors.neonVolt : FlashPickColors.electricCyan
-                let estWidth: CGFloat = 140
-                let tagX = min(max(rect.minX, 8), max(8, containerSize.width - estWidth - 8))
-                let tagY = (rect.minY - 34) >= 8 ? (rect.minY - 34) : min(rect.maxY + 6, containerSize.height - 34)
+                let key = option.id.uuidString
+                let placement = placements[option.id] ?? TagPlacement(origin: .zero, compact: true)
 
+                if placement.compact {
+                    // Collides with a neighbour: show only the number. Tapping it focuses the
+                    // item, which brings back the full tag (Android parity).
+                    Button {
+                        onFocusCandidate(option.id)
+                    } label: {
+                        Text("#\(option.indexNumber)")
+                            .font(FlashPickFont.mono(11, weight: .bold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 6)
+                            .background(Color(hex: 0x0B101B, alpha: 0.88), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(0.85), lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("选中候选项 #\(option.indexNumber) \(option.label)")
+                    .fixedSize()
+                    .measureTagWidth("c-" + key)
+                    .offset(x: placement.origin.x, y: placement.origin.y)
+                } else {
                 HStack(spacing: 4) {
                     Button {
                         onFocusCandidate(option.id)
@@ -171,23 +323,27 @@ struct InteractiveDecisionCanvasView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text("#\(option.indexNumber)")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .font(FlashPickFont.mono(11, weight: .bold))
                                 .foregroundStyle(accent)
                             Text(option.label)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(FlashPickFont.mono(11))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                                .frame(maxWidth: 100, alignment: .leading)
+                                .frame(maxWidth: 104, alignment: .leading)
+                                .fixedSize(horizontal: true, vertical: false)
                             if isFocused {
                                 Image(systemName: "pencil")
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(accent)
+                                    .foregroundStyle(accent.opacity(0.9))
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 2)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("编辑标签名称 #\(option.indexNumber) \(option.label)")
 
                     Button {
                         onRemoveCandidate(option.id)
@@ -195,60 +351,77 @@ struct InteractiveDecisionCanvasView: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 22, height: 22)
-                            .background(Color.white.opacity(0.12), in: Circle())
+                            .frame(width: 24, height: 24)
+                            .background(Color.white.opacity(0.10), in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("移除此候选项 #\(option.indexNumber)")
                 }
-                .padding(.leading, 8)
-                .padding(.trailing, 4)
+                .padding(.leading, 7)
+                .padding(.trailing, 3)
                 .padding(.vertical, 2)
-                .background(Color(hex: isFocused ? 0x111827 : 0x0B101B, alpha: 0.94), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color(hex: isFocused ? 0x111827 : 0x0B101B, alpha: isFocused ? 0.96 : 0.88), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(isFocused ? 1 : 0.85), lineWidth: isFocused ? 1.5 : 1))
-                .offset(x: tagX, y: tagY)
+                .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: 6)
+                .fixedSize()
+                .measureTagWidth(key)
+                .offset(x: placement.origin.x, y: placement.origin.y)
+                }
             }
 
         case let .drawing(activeIndex, _):
             if activeIndex < candidates.count {
                 let active = candidates[activeIndex]
                 let rect = mapBox(active.box, in: imageRect)
-                let tagX = min(max(rect.minX, 10), max(10, containerSize.width - 156))
+                let tagWidth = tagWidths["drawing"] ?? 150
+                let tagX = clamp(rect.minX, 10, containerSize.width - tagWidth - 10)
                 let tagY = max(10, rect.minY - 32)
                 Text("#\(active.indexNumber) \(active.label)")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(FlashPickFont.mono(12, weight: .bold))
                     .foregroundStyle(FlashPickColors.onNeonVolt)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: 150)
+                    .frame(maxWidth: 160)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(FlashPickColors.neonVolt, in: RoundedRectangle(cornerRadius: 10))
+                    .fixedSize()
+                    .measureTagWidth("drawing")
                     .offset(x: tagX, y: tagY)
+                    .allowsHitTesting(false)
             }
 
         case let .lockedResult(winnerId):
             if let winner = candidates.first(where: { $0.id == winnerId }) {
                 let rect = mapBox(winner.box, in: imageRect)
-                let estWidth: CGFloat = 186
-                let pillX = min(max(rect.midX - estWidth * 0.5, 10), max(10, containerSize.width - estWidth - 10))
-                let pillY = (rect.minY - 52) >= 8 ? (rect.minY - 50) : min(rect.maxY + 12, containerSize.height - 46)
+                let pillWidth = tagWidths["winner"] ?? 186
+                let pillHeight: CGFloat = 40
+                let placeAbove = (rect.minY - pillHeight - 18) >= 8
+                let pillY = placeAbove
+                    ? rect.minY - pillHeight - 14
+                    : min(rect.maxY + 14, max(8, containerSize.height - pillHeight - 8))
+                let pillX = clamp(rect.midX - pillWidth * 0.5, 10, containerSize.width - pillWidth - 10)
 
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 13, weight: .bold))
                     Text("就选这个! \(winner.label)")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(FlashPickFont.grotesk(14, weight: .bold))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .frame(maxWidth: 200)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(FlashPickColors.onNeonVolt)
-                .frame(maxWidth: 210)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(FlashPickColors.neonVolt, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.85), lineWidth: 1.5))
-                .shadow(color: FlashPickColors.neonVolt.opacity(0.35), radius: 10)
+                .shadow(color: .black.opacity(0.4), radius: 10)
+                .fixedSize()
+                .measureTagWidth("winner")
                 .offset(x: pillX, y: pillY)
+                .allowsHitTesting(false)
             }
 
         default:
@@ -278,7 +451,7 @@ struct InteractiveDecisionCanvasView: View {
             }
 
             let dist = hypot(value.translation.width, value.translation.height)
-            if dist > 4 { isDragging = true }
+            if dist > touchSlop { isDragging = true }
             guard isDragging, let prev = lastDragLocation else { return }
 
             let dnx = (value.location.x - prev.x) / imageRect.width
@@ -303,7 +476,7 @@ struct InteractiveDecisionCanvasView: View {
             isDragging = false
         }
 
-        let moved = hypot(value.translation.width, value.translation.height) > 8
+        let moved = isDragging || hypot(value.translation.width, value.translation.height) > touchSlop
 
         if case .lockedResult = phase {
             if !moved && imageRect.contains(value.startLocation) {
@@ -496,7 +669,13 @@ struct InteractiveDecisionCanvasView: View {
             CGPoint(x: rect.maxX, y: rect.maxY),
             CGPoint(x: rect.minX, y: rect.maxY)
         ]
+        let stroke: CGFloat = 1.6
         for pt in corners {
+            let ringR = r + stroke * 0.5
+            ctx.fill(
+                Path(ellipseIn: CGRect(x: pt.x - ringR, y: pt.y - ringR, width: ringR * 2, height: ringR * 2)),
+                with: .color(FlashPickColors.obsidianBlack)
+            )
             let circle = Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
             ctx.fill(circle, with: .color(.white))
             ctx.stroke(circle, with: .color(accent), lineWidth: 1.6)
@@ -515,5 +694,24 @@ struct InteractiveDecisionCanvasView: View {
                 ctx.stroke(bar, with: .color(accent), lineWidth: 1.2)
             }
         }
+    }
+}
+
+// MARK: - Tag width measurement
+
+private struct TagWidthPreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+private extension View {
+    func measureTagWidth(_ key: String) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: TagWidthPreferenceKey.self, value: [key: proxy.size.width])
+            }
+        )
     }
 }

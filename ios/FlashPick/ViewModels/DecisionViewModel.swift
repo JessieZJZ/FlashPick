@@ -18,7 +18,6 @@ final class DecisionViewModel {
     private let detectionService = VisionDetectionService()
     private var detectionTask: Task<Void, Never>? = nil
     private var drawTask: Task<Void, Never>? = nil
-    private var manualCounter = 1
     private let minBoxSpan: CGFloat = 0.035
 
     var winnerCandidate: CandidateOption? {
@@ -26,18 +25,61 @@ final class DecisionViewModel {
         return candidates.first(where: { $0.id == winnerId })
     }
 
+    private var isLockedResult: Bool {
+        if case .lockedResult = phase { return true }
+        return false
+    }
+
     func selectScenario(_ scenario: ScenarioPreset) {
         let previous = selectedScenario
         selectedScenario = scenario
         if previous != scenario,
            let image = capturedImage,
-           (phase == .readyToDraw || winnerCandidate != nil) {
+           (phase == .readyToDraw || isLockedResult) {
             runAiDetection(image: image, scenario: scenario)
         }
     }
 
-    func onPhotoReady(_ image: UIImage) {
-        manualCounter = 1
+    func toggleFlash() {
+        isFlashEnabled.toggle()
+    }
+
+    func toggleCameraLens() {
+        isFrontCamera.toggle()
+        isFlashEnabled = false
+    }
+
+    func setCapturingPhoto(_ capturing: Bool) {
+        isCapturingPhoto = capturing
+    }
+
+    func dismissError() {
+        aiErrorMessage = nil
+    }
+
+    /// Camera capture: front-camera shots are mirrored so they match the live preview (Android parity).
+    func onPhotoCaptured(_ image: UIImage, isFrontCamera: Bool) {
+        onPhotoReady(ImageNormalizer.normalized(image, mirrorHorizontal: isFrontCamera))
+    }
+
+    /// Called before an album item finishes loading, so the shutter shows progress (Android parity).
+    func beginGalleryImageLoad() {
+        detectionTask?.cancel()
+        drawTask?.cancel()
+        isCapturingPhoto = true
+        aiErrorMessage = nil
+    }
+
+    func onGalleryImageLoaded(_ image: UIImage?) {
+        guard let image else {
+            isCapturingPhoto = false
+            aiErrorMessage = "无法读取所选图片，请换一张再试。"
+            return
+        }
+        onPhotoReady(ImageNormalizer.normalized(image))
+    }
+
+    private func onPhotoReady(_ image: UIImage) {
         capturedImage = image
         candidates = []
         focusedCandidateId = nil
@@ -71,27 +113,38 @@ final class DecisionViewModel {
                 let detected = try await detectionService.detectCandidates(in: image, scenario: scenario)
                 guard !Task.isCancelled else { return }
                 candidates = detected
+                focusedCandidateId = nil
                 phase = .readyToDraw
-                if detected.isEmpty {
-                    aiErrorMessage = "未自动识别到明显候选项，请直接点击图片空白处手动标点。"
-                }
+                aiErrorMessage = detected.isEmpty
+                    ? "未自动识别到明显候选项，请直接点击图片空白处手动标点。"
+                    : nil
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                print("[DecisionViewModel] AI detection failed: \(error)")
+                focusedCandidateId = nil
                 phase = .readyToDraw
-                aiErrorMessage = error.localizedDescription.isEmpty
-                    ? "AI 识别暂时不可用，您可直接点击图片手动标记候选项。"
-                    : error.localizedDescription
+                if let detectionError = error as? DetectionError {
+                    aiErrorMessage = detectionError.errorDescription
+                } else if let message = Self.networkErrorMessage(for: error) {
+                    aiErrorMessage = message
+                } else {
+                    // Raw Firebase/NSError descriptions are English and technical on iOS,
+                    // so show the same friendly fallback copy Android uses.
+                    aiErrorMessage = "AI 识别暂时不可用，您可直接点击图片手动标记候选项。"
+                }
             }
         }
     }
 
     func focusCandidate(_ id: UUID?) {
-        guard phase == .readyToDraw else { return }
+        guard phase == .readyToDraw, focusedCandidateId != id else { return }
         focusedCandidateId = id
     }
 
     func clearFocus() {
-        focusedCandidateId = nil
+        if focusedCandidateId != nil {
+            focusedCandidateId = nil
+        }
     }
 
     func addManualCandidate(centerX: CGFloat, centerY: CGFloat) {
@@ -107,7 +160,7 @@ final class DecisionViewModel {
         let option = CandidateOption(
             id: newId,
             indexNumber: candidates.count + 1,
-            label: "手动点位 #\(manualCounter)",
+            label: Self.manualLabel(candidates.count + 1),
             box: NormalizedBox(
                 left: left,
                 top: top,
@@ -116,7 +169,6 @@ final class DecisionViewModel {
             ),
             isManual: true
         )
-        manualCounter += 1
         candidates.append(option)
         focusedCandidateId = newId
         aiErrorMessage = nil
@@ -183,6 +235,11 @@ final class DecisionViewModel {
         candidates.removeAll { $0.id == id }
         for i in candidates.indices {
             candidates[i].indexNumber = i + 1
+            // Default manual labels carry their number; keep it in step with the badge
+            // after a delete. Renamed labels are left alone (Android parity).
+            if candidates[i].isManual, Self.isDefaultManualLabel(candidates[i].label) {
+                candidates[i].label = Self.manualLabel(i + 1)
+            }
         }
         if focusedCandidateId == id {
             focusedCandidateId = nil
@@ -190,7 +247,7 @@ final class DecisionViewModel {
     }
 
     func clearCandidates() {
-        manualCounter = 1
+        guard phase == .readyToDraw || isLockedResult else { return }
         candidates = []
         focusedCandidateId = nil
         phase = .readyToDraw
@@ -203,6 +260,7 @@ final class DecisionViewModel {
 
         let totalOptions = candidates.count
         let winnerIndex = Int.random(in: 0..<totalOptions)
+        let winnerId = candidates[winnerIndex].id
         let totalHops = max(totalOptions + 6, Int.random(in: 16...22))
 
         var sequence: [Int] = []
@@ -210,7 +268,7 @@ final class DecisionViewModel {
         for step in 0..<(totalHops - 1) {
             var nextIdx = Int.random(in: 0..<totalOptions)
             if nextIdx == prev {
-                nextIdx = (nextIdx + 1) % totalOptions
+                nextIdx = (nextIdx + 1 + Int.random(in: 0..<max(1, totalOptions - 1))) % totalOptions
             }
             if step == totalHops - 2 && nextIdx == winnerIndex {
                 nextIdx = (winnerIndex + 1) % totalOptions
@@ -238,8 +296,7 @@ final class DecisionViewModel {
 
             try? await Task.sleep(nanoseconds: 140_000_000)
             guard !Task.isCancelled else { return }
-            let winner = candidates[winnerIndex]
-            phase = .lockedResult(winnerId: winner.id)
+            phase = .lockedResult(winnerId: winnerId)
             lockHaptic.notificationOccurred(.success)
         }
     }
@@ -259,5 +316,32 @@ final class DecisionViewModel {
         aiErrorMessage = nil
         isCapturingPhoto = false
         phase = .viewfinder
+    }
+
+    // MARK: - Copy helpers
+
+    private static func manualLabel(_ index: Int) -> String {
+        "手动点位 #\(index)"
+    }
+
+    private static func isDefaultManualLabel(_ label: String) -> Bool {
+        label.range(of: "^手动点位 #\\d+$", options: .regularExpression) != nil
+    }
+
+    /// Short Chinese copy for connection failures (Android parity); nil for anything else.
+    private static func networkErrorMessage(for error: Error) -> String? {
+        var current: Error? = error
+        while let err = current {
+            if let urlError = err as? URLError {
+                switch urlError.code {
+                case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                    return "网络连接不可用，AI 识别失败。请检查网络后重试，或直接点击图片手动标点。"
+                default:
+                    return "网络不稳定，AI 识别失败。可点击重试，或直接点击图片手动标点。"
+                }
+            }
+            current = (err as NSError).userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        return nil
     }
 }

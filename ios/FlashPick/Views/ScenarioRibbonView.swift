@@ -17,13 +17,15 @@ struct ScenarioRibbonView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: preset.sfSymbol)
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(width: 18, height: 18)
                             Text(preset.title)
-                                .font(.system(size: 14, weight: isSelected ? .bold : .medium))
+                                .font(FlashPickFont.grotesk(14, weight: isSelected ? .bold : .medium))
                         }
                         .foregroundStyle(isSelected ? FlashPickColors.electricCyan : FlashPickColors.textSecondary)
                         .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 48)
                         .background(
                             Capsule()
                                 .fill(
@@ -42,6 +44,8 @@ struct ScenarioRibbonView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!enabled)
+                    .opacity(enabled ? 1 : 0.5)
+                    .animation(.easeInOut(duration: 0.2), value: isSelected)
                 }
             }
             .padding(.horizontal, 16)
