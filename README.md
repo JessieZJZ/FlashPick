@@ -37,7 +37,7 @@ FlashPick/
 - Android：见 [`android/README.md`](android/README.md)
 - iOS：见 [`ios/README.md`](ios/README.md)
 
-两端都通过 Firebase AI Logic 调用 Gemini（主模型 `gemini-4-hydrogen` 超时 25 秒或遇到临时性错误时自动降级到 `gemini-3.5-flash-lite`，降级后超时 35 秒），并启用 Firebase App Check，不需要在客户端放 Gemini API Key。
+两端都通过 Firebase AI Logic 调用 Gemini（主模型 `gemini-4-hydrogen` 超时 10 秒或遇到临时性错误时自动降级到 `gemini-3.5-flash-lite`，降级后超时 15 秒；Debug 包连免费测试项目，只用 `gemini-3.5-flash-lite`，过载时重试一次），并启用 Firebase App Check，不需要在客户端放 Gemini API Key。
 
 Debug 包和 Release 包连接两个不同的 Firebase 项目：测试项目不关联结算、走 Gemini 免费额度，正式项目走付费额度。配置方法见 [`docs/firebase-test-vs-prod.md`](docs/firebase-test-vs-prod.md)。
 
