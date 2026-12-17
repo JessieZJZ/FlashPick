@@ -36,10 +36,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -235,6 +238,10 @@ fun InteractiveDecisionCanvas(
 
     val tagWidths = remember { mutableStateMapOf<String, Int>() }
     val compactTagWidths = remember { mutableStateMapOf<String, Int>() }
+    // Last frame's tag spots (not state: only read while laying out the next frame).
+    val previousTagPlacements = remember { HashMap<String, TagPlacement>() }
+    // Box whose move/resize gesture is in progress; its tag follows it, the others stay put.
+    var draggingCandidateId by remember { mutableStateOf<String?>(null) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "canvasEffects")
     val scanProgress by infiniteTransition.animateFloat(
@@ -382,34 +389,43 @@ fun InteractiveDecisionCanvas(
                             var dragging = false
                             var accumulated = Offset.Zero
 
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    break
-                                }
-                                val delta = change.positionChange()
-                                if (delta != Offset.Zero) {
-                                    accumulated += delta
-                                    if (!dragging && accumulated.getDistance() > slop) {
-                                        dragging = true
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        break
                                     }
-                                    if (dragging) {
-                                        val dnx = delta.x / rect.width
-                                        val dny = delta.y / rect.height
-                                        when (mode) {
-                                            is ActiveDragMode.Move -> {
-                                                change.consume()
-                                                onMoveCandidate(mode.candidateId, dnx, dny)
+                                    val delta = change.positionChange()
+                                    if (delta != Offset.Zero) {
+                                        accumulated += delta
+                                        if (!dragging && accumulated.getDistance() > slop) {
+                                            dragging = true
+                                            draggingCandidateId = when (mode) {
+                                                is ActiveDragMode.Move -> mode.candidateId
+                                                is ActiveDragMode.Resize -> mode.candidateId
+                                                is ActiveDragMode.EmptySpace -> null
                                             }
-                                            is ActiveDragMode.Resize -> {
-                                                change.consume()
-                                                onResizeCandidate(mode.candidateId, mode.handle, dnx, dny)
+                                        }
+                                        if (dragging) {
+                                            val dnx = delta.x / rect.width
+                                            val dny = delta.y / rect.height
+                                            when (mode) {
+                                                is ActiveDragMode.Move -> {
+                                                    change.consume()
+                                                    onMoveCandidate(mode.candidateId, dnx, dny)
+                                                }
+                                                is ActiveDragMode.Resize -> {
+                                                    change.consume()
+                                                    onResizeCandidate(mode.candidateId, mode.handle, dnx, dny)
+                                                }
+                                                is ActiveDragMode.EmptySpace -> Unit
                                             }
-                                            is ActiveDragMode.EmptySpace -> Unit
                                         }
                                     }
                                 }
+                            } finally {
+                                draggingCandidateId = null
                             }
 
                             // Handle tap release when finger did not drag
@@ -567,21 +583,33 @@ fun InteractiveDecisionCanvas(
             if (imageRect.width > 0f && imageRect.height > 0f) {
                 when (phase) {
                     is DecisionPhase.ReadyToDraw -> {
+                        val fullTagFallbackPx = with(density) { 128.dp.toPx() }
+                        val compactTagFallbackPx = with(density) { 34.dp.toPx() }
                         val placements = layoutCandidateTags(
-                            candidates = candidates,
-                            focusedCandidateId = focusedCandidateId,
-                            imageRect = imageRect,
-                            containerWidthPx = containerWidthPx,
-                            containerHeightPx = containerHeightPx,
-                            fullWidths = tagWidths,
-                            compactWidths = compactTagWidths,
-                            defaultFullWidthPx = with(density) { 128.dp.toPx() },
-                            defaultCompactWidthPx = with(density) { 34.dp.toPx() },
-                            tagHeightPx = with(density) { 30.dp.toPx() },
-                            marginPx = with(density) { 6.dp.toPx() },
-                            gapPx = with(density) { 6.dp.toPx() },
-                            insetPx = with(density) { 3.dp.toPx() }
+                            items = candidates.map { option ->
+                                TagLayoutItem(
+                                    id = option.id,
+                                    box = mapBoxToScreen(option.box, imageRect),
+                                    fullWidth = tagWidths[option.id]?.toFloat() ?: fullTagFallbackPx,
+                                    compactWidth = compactTagWidths[option.id]?.toFloat() ?: compactTagFallbackPx
+                                )
+                            },
+                            focusedId = focusedCandidateId,
+                            draggingId = draggingCandidateId,
+                            previous = previousTagPlacements,
+                            metrics = TagLayoutMetrics(
+                                containerWidth = containerWidthPx,
+                                containerHeight = containerHeightPx,
+                                tagHeight = with(density) { 30.dp.toPx() },
+                                margin = with(density) { 6.dp.toPx() },
+                                gap = with(density) { 6.dp.toPx() },
+                                inset = with(density) { 3.dp.toPx() }
+                            )
                         )
+                        SideEffect {
+                            previousTagPlacements.clear()
+                            previousTagPlacements.putAll(placements)
+                        }
 
                         orderedCandidates.forEach { option ->
                             val isFocused = option.id == focusedCandidateId
@@ -943,114 +971,3 @@ private fun DrawScope.drawResizeHandles(
     }
 }
 
-private data class TagPlacement(val x: Int, val y: Int, val compact: Boolean)
-
-/**
- * Places one tag per candidate without overlap where possible. The focused candidate goes
- * first, then the rest in number order. Each tag tries a full chip above, then below its box;
- * if both collide with tags already placed it falls back to a small "#n" badge (above, below,
- * then inside the box's top-left corner). Only the inside-corner badge may still overlap.
- */
-private fun layoutCandidateTags(
-    candidates: List<CandidateOption>,
-    focusedCandidateId: String?,
-    imageRect: Rect,
-    containerWidthPx: Float,
-    containerHeightPx: Float,
-    fullWidths: Map<String, Int>,
-    compactWidths: Map<String, Int>,
-    defaultFullWidthPx: Float,
-    defaultCompactWidthPx: Float,
-    tagHeightPx: Float,
-    marginPx: Float,
-    gapPx: Float,
-    insetPx: Float
-): Map<String, TagPlacement> {
-    val placed = mutableListOf<Rect>()
-    val result = HashMap<String, TagPlacement>(candidates.size)
-    val priority = candidates.sortedBy { if (it.id == focusedCandidateId) 0 else 1 }
-
-    fun clampX(x: Float, width: Float): Float {
-        val maxX = (containerWidthPx - width - marginPx).coerceAtLeast(marginPx)
-        return x.coerceIn(marginPx, maxX)
-    }
-
-    fun clampY(y: Float): Float {
-        val maxY = (containerHeightPx - tagHeightPx - marginPx).coerceAtLeast(marginPx)
-        return y.coerceIn(marginPx, maxY)
-    }
-
-    fun candidatesFor(box: Rect, width: Float): List<Rect> {
-        val x = clampX(box.left, width)
-        val above = box.top - tagHeightPx - gapPx
-        val below = box.bottom + gapPx
-        return buildList {
-            if (above >= marginPx) add(Rect(x, above, x + width, above + tagHeightPx))
-            if (below + tagHeightPx <= containerHeightPx - marginPx) {
-                add(Rect(x, below, x + width, below + tagHeightPx))
-            }
-        }
-    }
-
-    fun Rect.hitsAny(): Boolean = placed.any { it.overlaps(this) }
-
-    // Corners and centre of the box, for the small badge.
-    fun badgeSpotsInside(box: Rect, width: Float): List<Rect> {
-        val left = box.left + insetPx
-        val right = box.right - width - insetPx
-        val top = box.top + insetPx
-        val bottom = box.bottom - tagHeightPx - insetPx
-        val centreX = box.center.x - width / 2f
-        val centreY = box.center.y - tagHeightPx / 2f
-        return listOf(
-            left to top, right to top, left to bottom, right to bottom, centreX to centreY
-        ).map { (x, y) ->
-            val cx = clampX(x, width)
-            val cy = clampY(y)
-            Rect(cx, cy, cx + width, cy + tagHeightPx)
-        }
-    }
-
-    priority.forEach { option ->
-        val box = mapBoxToScreen(option.box, imageRect)
-        val isFocused = option.id == focusedCandidateId
-        val fullW = fullWidths[option.id]?.toFloat() ?: defaultFullWidthPx
-        val compactW = compactWidths[option.id]?.toFloat() ?: defaultCompactWidthPx
-
-        fun insideSpot(width: Float): Rect {
-            val x = clampX(box.left + insetPx, width)
-            val y = clampY(box.top + insetPx)
-            return Rect(x, y, x + width, y + tagHeightPx)
-        }
-
-        // Inside the box is the last full-size spot, used when the box leaves no room
-        // above or below it (for example a box that fills the photo).
-        val fullSpots = candidatesFor(box, fullW) + insideSpot(fullW)
-        var chosen: Rect? = fullSpots.firstOrNull { !it.hitsAny() }
-        var compact = false
-        if (chosen == null && isFocused) {
-            // The focused tag is placed first, so this only guards odd sizes.
-            chosen = fullSpots.first()
-        }
-        if (chosen == null) {
-            compact = true
-            val spots = candidatesFor(box, compactW) + badgeSpotsInside(box, compactW)
-            // Prefer a free spot; when every spot is taken, the one that covers the least.
-            chosen = spots.firstOrNull { !it.hitsAny() }
-                ?: spots.minBy { spot -> placed.sumOf { it.overlapArea(spot).toDouble() } }
-        }
-        placed += chosen
-        result[option.id] = TagPlacement(
-            x = chosen.left.roundToInt(),
-            y = clampY(chosen.top).roundToInt(),
-            compact = compact
-        )
-    }
-    return result
-}
-
-private fun Rect.overlapArea(other: Rect): Float {
-    val w = min(right, other.right) - max(left, other.left)
-    val h = min(bottom, other.bottom) - max(top, other.top)
-    return if (w > 0f && h > 0f) w * h else 0f
-}
