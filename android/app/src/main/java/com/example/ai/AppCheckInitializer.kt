@@ -23,6 +23,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
+            // Shows which Firebase project (test or production) this build talks to.
+            Log.i(TAG, "Firebase project: ${FirebaseApp.getInstance().options.projectId}")
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
 
             if (!debugToken.isNullOrEmpty()) {

@@ -73,6 +73,8 @@ final class VisionDetectionService {
     // case (both stall) stays around 25 seconds. Same values as Android.
     private static let primaryTimeout: Double = 10
     private static let fallbackTimeout: Double = 15
+    // Pauses before the free-tier retries, so a momentary "overloaded" has a chance to clear.
+    private static let freeTierRetryDelays: [Double] = [2, 4]
 
     private static let transientStatusRegex = try! NSRegularExpression(pattern: "\\b(?:429|503|504)\\b")
     private static let nonTransientStatusRegex = try! NSRegularExpression(pattern: "\\b(?:400|401|403)\\b")
@@ -145,22 +147,59 @@ final class VisionDetectionService {
 
     // MARK: - Primary / fallback orchestration (same policy as Android `runWithFallback`)
 
+    private struct Attempt {
+        let name: String
+        let model: GenerativeModel
+        let timeout: Double
+        var delayBefore: Double = 0
+    }
+
+    /// Release (paid production project): gemini-4-hydrogen, then gemini-3.5-flash-lite.
+    /// Debug (free-tier test project, see docs/firebase-test-vs-prod.md): the free tier allows only
+    /// ~20 gemini-4-hydrogen requests per day and stalls instead of answering long before that, so
+    /// Debug goes straight to gemini-3.5-flash-lite and retries it twice (after 2 s, then 4 s)
+    /// when it is overloaded.
+    private func makeAttempts() -> [Attempt] {
+        #if DEBUG
+        let lite = fallbackModel
+        return [Attempt(name: "gemini-3.5-flash-lite", model: lite, timeout: Self.fallbackTimeout)]
+            + Self.freeTierRetryDelays.enumerated().map { index, delay in
+                Attempt(name: "gemini-3.5-flash-lite (retry \(index + 1))", model: lite,
+                        timeout: Self.fallbackTimeout, delayBefore: delay)
+            }
+        #else
+        return [
+            Attempt(name: "gemini-4-hydrogen", model: primaryModel, timeout: Self.primaryTimeout),
+            Attempt(name: "gemini-3.5-flash-lite", model: fallbackModel, timeout: Self.fallbackTimeout),
+        ]
+        #endif
+    }
+
     private func runWithFallback(
         _ block: @escaping (GenerativeModel) async throws -> String
     ) async throws -> String {
-        let primary = primaryModel
-        do {
-            return try await withTimeout(seconds: Self.primaryTimeout) { try await block(primary) }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch DetectionError.timeout {
-            // Primary timed out: fall through to the lighter fallback model.
-        } catch {
-            guard Self.isTransientFailure(error) else { throw error }
+        let attempts = makeAttempts()
+        for (index, attempt) in attempts.enumerated() {
+            let isLast = index == attempts.count - 1
+            if attempt.delayBefore > 0 {
+                try await Task.sleep(nanoseconds: UInt64(attempt.delayBefore * 1_000_000_000))
+            }
+            try Task.checkCancellation()
+            let model = attempt.model
+            do {
+                return try await withTimeout(seconds: attempt.timeout) { try await block(model) }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch DetectionError.timeout {
+                // Timed out: try the next model, if any.
+                if isLast { throw DetectionError.timeout }
+                print("[VisionDetection] \(attempt.name) timed out after \(attempt.timeout)s; trying next")
+            } catch {
+                guard !isLast, Self.isTransientFailure(error) else { throw error }
+                print("[VisionDetection] \(attempt.name) hit transient error; trying next: \(error)")
+            }
         }
-        try Task.checkCancellation()
-        let fallback = fallbackModel
-        return try await withTimeout(seconds: Self.fallbackTimeout) { try await block(fallback) }
+        throw DetectionError.timeout
     }
 
     private static func collectStream(model: GenerativeModel, image: UIImage, prompt: String) async throws -> String {
@@ -176,6 +215,11 @@ final class VisionDetectionService {
     }
 
     private static func isTransientFailure(_ error: Error) -> Bool {
+        // A backend error injected mid-stream (HTTP 200 SSE + a pretty-printed 429 "overloaded"
+        // body) can surface as a decoding failure inside the SDK; same policy as Android.
+        if error is DecodingError {
+            return true
+        }
         if let urlError = error as? URLError {
             switch urlError.code {
             case .timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet, .cannotFindHost:

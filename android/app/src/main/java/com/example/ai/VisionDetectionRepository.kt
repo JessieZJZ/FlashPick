@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.BuildConfig
 import com.example.model.CandidateOption
 import com.example.model.NormalizedBox
 import com.example.model.ScenarioPreset
@@ -20,6 +21,7 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -32,6 +34,8 @@ private const val TAG = "VisionDetectionRepo"
 // the worst case (both stall) stays around 25 seconds.
 private const val PRIMARY_TIMEOUT_MS = 10_000L
 private const val FALLBACK_TIMEOUT_MS = 15_000L
+// Pauses before the free-tier retries, so a momentary "overloaded" has a chance to clear.
+private val FREE_TIER_RETRY_DELAYS_MS = listOf(2_000L, 4_000L)
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -223,6 +227,13 @@ class VisionDetectionRepository {
         if (e.causeChain().any { it is java.io.IOException }) {
             return true
         }
+        // When the backend fails in the middle of a stream (e.g. HTTP 200 SSE followed by a
+        // pretty-printed {"error": {"code": 429, ... "GEMINI_DEVELOPER_OVERLOADED"}} body), the SDK
+        // can't parse the "{" line and throws UnknownException caused by a kotlinx.serialization
+        // JsonDecodingException, hiding the 429. Treat that as transient too.
+        if (e.causeChain().any { it.javaClass.name.startsWith("kotlinx.serialization.") }) {
+            return true
+        }
         if (e is ServerException) {
             val message = e.message.orEmpty().lowercase()
             if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
@@ -234,23 +245,62 @@ class VisionDetectionRepository {
         return false
     }
 
+    private class Attempt(
+        val name: String,
+        val model: () -> GenerativeModel,
+        val timeoutMs: Long,
+        val delayBeforeMs: Long = 0L
+    )
+
+    /**
+     * Release (paid production project): gemini-4-hydrogen, then gemini-3.5-flash-lite.
+     * Debug (free-tier test project, see docs/firebase-test-vs-prod.md): the free tier allows only
+     * ~20 gemini-4-hydrogen requests per day and stalls instead of answering long before that, so
+     * Debug goes straight to gemini-3.5-flash-lite and retries it twice (after 2 s, then 4 s)
+     * when it is overloaded.
+     */
+    private val attempts: List<Attempt> =
+        if (BuildConfig.AI_FREE_TIER) {
+            listOf(Attempt("gemini-3.5-flash-lite", { fallbackModel }, FALLBACK_TIMEOUT_MS)) +
+                FREE_TIER_RETRY_DELAYS_MS.mapIndexed { i, delayMs ->
+                    Attempt(
+                        "gemini-3.5-flash-lite (retry ${i + 1})",
+                        { fallbackModel },
+                        FALLBACK_TIMEOUT_MS,
+                        delayBeforeMs = delayMs
+                    )
+                }
+        } else {
+            listOf(
+                Attempt("gemini-4-hydrogen", { primaryModel }, PRIMARY_TIMEOUT_MS),
+                Attempt("gemini-3.5-flash-lite", { fallbackModel }, FALLBACK_TIMEOUT_MS)
+            )
+        }
+
     private suspend fun <T> runWithFallback(
         block: suspend (GenerativeModel) -> T
     ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
+        for ((index, attempt) in attempts.withIndex()) {
+            val isLast = index == attempts.lastIndex
+            if (attempt.delayBeforeMs > 0) {
+                delay(attempt.delayBeforeMs)
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            try {
+                return withTimeout(attempt.timeoutMs) { block(attempt.model()) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (isLast) throw e
+                Log.w(TAG, "${attempt.name} timed out after ${attempt.timeoutMs}ms; trying next", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isLast || !isTransientAiFailure(e)) {
+                    throw e
+                }
+                Log.w(TAG, "${attempt.name} hit transient error; trying next", e)
+            }
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        error("No AI model attempts configured")
     }
 }
 

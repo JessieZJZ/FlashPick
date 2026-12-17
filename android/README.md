@@ -26,4 +26,4 @@ cd android
 
 ### Firebase
 
-`google-services.json` 不在仓库里（`googleServices.missing.passthrough=true`，缺失时只告警）。要在本地真正调用 AI，需要从 Firebase 控制台下载该文件放到 `android/app/`。Debug 包使用 App Check Debug Provider，可通过启动 Intent 的 `FIREBASE_APPCHECK_DEBUG_TOKEN` extra 注入调试令牌。
+`google-services.json` 不在仓库里（`googleServices.missing.passthrough=true`，缺失时只告警）。要在本地真正调用 AI，需要从 Firebase 控制台下载：正式项目的文件放到 `android/app/`（Release 包用），测试项目的文件放到 `android/app/src/debug/`（Debug 包用，走 Gemini 免费额度），见 [`docs/firebase-test-vs-prod.md`](../docs/firebase-test-vs-prod.md)。Debug 包使用 App Check Debug Provider，可通过启动 Intent 的 `FIREBASE_APPCHECK_DEBUG_TOKEN` extra 注入调试令牌。
