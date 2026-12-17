@@ -8,8 +8,9 @@
 | 结算 | **不关联结算账号**（Spark 方案），Gemini 走免费额度 | 已关联结算（AI Studio 付费层级），按用量扣费 |
 | Android 配置文件 | `android/app/src/debug/google-services.json` | `android/app/google-services.json` |
 | iOS 配置文件 | `ios/FlashPick/GoogleService-Info-Dev.plist` | `ios/FlashPick/GoogleService-Info.plist` |
+| iOS App Check 调试令牌 | `ios/FlashPick/AppCheckDebugToken.txt`（可选，见下文） | 不需要 |
 
-四个文件都在 `.gitignore` 里，不入库，需要从各自项目的 Firebase 控制台下载。
+这些文件都在 `.gitignore` 里，不入库。配置文件需要从各自项目的 Firebase 控制台下载。
 
 ## 为什么要分开
 
@@ -35,3 +36,10 @@ Gemini Developer API 的免费额度是按 Google Cloud 项目算的：项目一
 4. 「AI Logic」→ 开始使用 → 选 **Gemini Developer API**（不要选 Vertex AI，它需要结算）。
 5. 「App Check」→ 在每个应用的菜单里选「管理调试令牌」，加入测试设备的调试令牌（Android 通过启动 Intent 的 `FIREBASE_APPCHECK_DEBUG_TOKEN` 注入，iOS 从 Xcode 控制台日志里复制）。Debug 包只用调试提供方，如果控制台要求先注册提供方，Android 选 Play Integrity、iOS 选 App Attest 即可。之后在 App Check 的 API 列表里给 Firebase AI Logic 开启强制执行，与正式项目保持一致。
 6. 需要测强制更新 / 建议更新时，在**测试项目**的 Remote Config 里配置参数（见 [`remote-config-update.md`](remote-config-update.md)），不要再动正式项目。
+
+## App Check 调试令牌
+
+测试项目对 Firebase AI Logic 强制执行 App Check，Debug 包用调试提供方，所以每台测试设备用的令牌都要在控制台「管理调试令牌」里注册过。
+
+- **Android**：用启动 Intent 的 `FIREBASE_APPCHECK_DEBUG_TOKEN` extra 带一次已注册的令牌，App 会把它存下来，之后从桌面打开也能用。
+- **iOS**：SDK 只认 `FIRAAppCheckDebugToken` 环境变量（Xcode 或 `devicectl` 启动时才有），否则会用每次安装随机生成的令牌，从桌面打开就会因为 App Check 失败而提示「AI 识别暂时不可用」。把已注册的令牌写进 `ios/FlashPick/AppCheckDebugToken.txt`（一行），重新 `xcodegen generate` 并构建，Debug 包启动时会自动使用它；Release 构建会排除这个文件。

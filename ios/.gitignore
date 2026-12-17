@@ -12,3 +12,6 @@ build/
 # Firebase app configs (production GoogleService-Info.plist, test GoogleService-Info-Dev.plist)
 # — download them from the Firebase console, see docs/firebase-test-vs-prod.md
 GoogleService-Info*.plist
+
+# App Check debug token for Debug builds (registered in the test Firebase project)
+AppCheckDebugToken.txt

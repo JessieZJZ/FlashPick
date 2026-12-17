@@ -57,9 +57,10 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         DEVELOPMENT_LANGUAGE: zh-Hans
       configs:
-        # The test project's config must never ship: Release uses GoogleService-Info.plist only.
+        # The test project's config and debug token must never ship: Release uses
+        # GoogleService-Info.plist only.
         Release:
-          EXCLUDED_SOURCE_FILE_NAMES: GoogleService-Info-Dev.plist
+          EXCLUDED_SOURCE_FILE_NAMES: GoogleService-Info-Dev.plist AppCheckDebugToken.txt
     dependencies:
       - package: Firebase
         product: FirebaseCore
