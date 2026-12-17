@@ -34,6 +34,8 @@ struct InteractiveDecisionCanvasView: View {
     @State private var isDragging: Bool = false
     /// Measured tag widths so tags can be clamped inside the canvas (Android `onSizeChanged`).
     @State private var tagWidths: [String: CGFloat] = [:]
+    /// Last frame's tag spots, so tags stay put while another box is moved.
+    @State private var tagMemory = TagLayoutMemory()
 
     /// Same role as Android `viewConfiguration.touchSlop` (~8dp): one threshold for drag vs tap.
     private let touchSlop: CGFloat = 8
@@ -42,6 +44,15 @@ struct InteractiveDecisionCanvasView: View {
         switch phase {
         case .scanning, .lockedResult: return true
         default: return false
+        }
+    }
+
+    /// Box whose move/resize gesture is in progress; its tag follows it, the others stay put.
+    private var draggingCandidateId: UUID? {
+        guard isDragging else { return nil }
+        switch dragTarget {
+        case let .move(id), let .resize(id, _): return id
+        default: return nil
         }
     }
 
@@ -196,92 +207,26 @@ struct InteractiveDecisionCanvasView: View {
         min(max(value, lower), max(lower, upper))
     }
 
-    private struct TagPlacement {
-        let origin: CGPoint
-        let compact: Bool
-    }
-
-    /// Places one tag per candidate without overlap where possible (same rules as Android
-    /// `layoutCandidateTags`): focused first, then by number; a full chip above, then below,
-    /// then inside the box; on collision a small "#n" badge in the same spots. Only the
-    /// inside-corner badge may still overlap.
+    /// Lays out the tags for this frame and remembers the result for the next one.
     private func layoutTags(containerSize: CGSize, imageRect: CGRect) -> [UUID: TagPlacement] {
-        let tagHeight: CGFloat = 30
-        let margin: CGFloat = 6
-        let gap: CGFloat = 6
-        let inset: CGFloat = 3
-        var placed: [CGRect] = []
-        var result: [UUID: TagPlacement] = [:]
-
-        func clampY(_ y: CGFloat) -> CGFloat {
-            clamp(y, margin, containerSize.height - tagHeight - margin)
-        }
-        func spots(for box: CGRect, width: CGFloat) -> [CGRect] {
-            let x = clamp(box.minX, margin, containerSize.width - width - margin)
-            var list: [CGRect] = []
-            let above = box.minY - tagHeight - gap
-            let below = box.maxY + gap
-            if above >= margin { list.append(CGRect(x: x, y: above, width: width, height: tagHeight)) }
-            if below + tagHeight <= containerSize.height - margin {
-                list.append(CGRect(x: x, y: below, width: width, height: tagHeight))
-            }
-            return list
-        }
-        func inside(_ box: CGRect, width: CGFloat) -> CGRect {
-            CGRect(
-                x: clamp(box.minX + inset, margin, containerSize.width - width - margin),
-                y: clampY(box.minY + inset),
-                width: width,
-                height: tagHeight
+        let items = candidates.map { option in
+            let key = option.id.uuidString
+            return TagLayoutItem(
+                id: option.id,
+                box: mapBox(option.box, in: imageRect),
+                fullWidth: tagWidths[key] ?? 128,
+                compactWidth: tagWidths["c-" + key] ?? 34
             )
         }
-        func free(_ r: CGRect) -> Bool { !placed.contains { $0.intersects(r) } }
-        func overlap(_ r: CGRect) -> CGFloat {
-            placed.reduce(0) { total, p in
-                let i = p.intersection(r)
-                return i.isNull ? total : total + i.width * i.height
-            }
-        }
-        // Corners and centre of the box, for the small badge.
-        func insideBadgeSpots(_ box: CGRect, width: CGFloat) -> [CGRect] {
-            let xs = [box.minX + inset, box.maxX - width - inset]
-            let ys = [box.minY + inset, box.maxY - tagHeight - inset]
-            var list: [CGRect] = []
-            for y in ys { for x in xs {
-                list.append(CGRect(
-                    x: clamp(x, margin, containerSize.width - width - margin),
-                    y: clampY(y), width: width, height: tagHeight))
-            } }
-            list.append(CGRect(
-                x: clamp(box.midX - width / 2, margin, containerSize.width - width - margin),
-                y: clampY(box.midY - tagHeight / 2), width: width, height: tagHeight))
-            return list
-        }
-
-        let priority = candidates.filter { $0.id == focusedCandidateId }
-            + candidates.filter { $0.id != focusedCandidateId }
-        for option in priority {
-            let box = mapBox(option.box, in: imageRect)
-            let key = option.id.uuidString
-            let fullWidth = tagWidths[key] ?? 128
-            let compactWidth = tagWidths["c-" + key] ?? 34
-            let fullSpots = spots(for: box, width: fullWidth) + [inside(box, width: fullWidth)]
-            var chosen = fullSpots.first(where: free)
-            var compact = false
-            if chosen == nil, option.id == focusedCandidateId {
-                chosen = fullSpots.first
-            }
-            if chosen == nil {
-                compact = true
-                let badgeSpots = spots(for: box, width: compactWidth) + insideBadgeSpots(box, width: compactWidth)
-                // Prefer a free spot; when every spot is taken, the one that covers the least.
-                chosen = badgeSpots.first(where: free) ?? badgeSpots.min { overlap($0) < overlap($1) }
-            }
-            let rect = chosen ?? inside(box, width: compactWidth)
-            placed.append(rect)
-            result[option.id] = TagPlacement(origin: CGPoint(x: rect.minX, y: clampY(rect.minY)), compact: compact)
-        }
-        return result
+        let placements = layoutCandidateTags(
+            items: items,
+            focusedId: focusedCandidateId,
+            draggingId: draggingCandidateId,
+            previous: tagMemory.previous,
+            metrics: TagLayoutMetrics(containerSize: containerSize)
+        )
+        tagMemory.previous = placements
+        return placements
     }
 
     @ViewBuilder
@@ -293,7 +238,7 @@ struct InteractiveDecisionCanvasView: View {
                 let isFocused = option.id == focusedCandidateId
                 let accent = isFocused ? FlashPickColors.neonVolt : FlashPickColors.electricCyan
                 let key = option.id.uuidString
-                let placement = placements[option.id] ?? TagPlacement(origin: .zero, compact: true)
+                let placement = placements[option.id] ?? TagPlacement(origin: .zero, compact: true, slot: .badgeTopLeft)
 
                 if placement.compact {
                     // Collides with a neighbour: show only the number. Tapping it focuses the
